@@ -50,7 +50,7 @@ def mock(tmp_path, monkeypatch):
         if req.method == "POST" and u.path == "/api/lead":
             state["posts"] += 1
             state["ledger_at_post"] = json.loads(state["ledger"].read_text()) if state["ledger"].exists() else None
-            return route.fulfill(status=200, content_type="application/json", body='{"success": true}')
+            return route.fulfill(status=200, content_type=state.get("lead_ct", "application/json"), body=state.get("lead_body", '{"success": true}'))
         page = {"/": HOME_HTML, "/new-inventory/": INV_HTML}.get(u.path)
         if u.path.startswith("/new/"):
             page = vdp_html(state["mode"], state["framed"])

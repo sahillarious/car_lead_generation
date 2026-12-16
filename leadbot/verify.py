@@ -19,6 +19,7 @@ network summary only. That is what keeps a tracking beacon + a closing modal fro
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from contextlib import nullcontext
@@ -28,11 +29,16 @@ from urllib.parse import parse_qs, urlparse
 
 from .models import BLOCKED, CONFIRMED, SUBMITTED_UNCONFIRMED
 
-THANKS_RX = re.compile(
-    r"thank(s| you)\b|we(?:'|’)?ll (?:be in touch|contact you|get back|reach out|call)|"
-    r"(?:has|have) been (?:sent|submitted|received)|successfully (?:sent|submitted)|"
-    r"(?:submission|request|message|inquiry|enquiry) (?:was )?(?:received|submitted|sent|successful)|"
-    r"we(?:'|’)?ve received|received your|one of our \w+ (?:will|team)", re.I)
+THANKS_PATTERNS = [  # (name, regex): the name is recorded as evidence of WHICH pattern matched
+    ("thank_you", r"thank(?:s| you)\b"),
+    ("well_contact_you", r"we(?:'|’)?ll (?:be in touch|contact you|get back|reach out|call)"),
+    ("has_been_sent", r"(?:has|have) been (?:sent|submitted|received)"),
+    ("successfully_sent", r"successfully (?:sent|submitted)"),
+    ("submission_received", r"(?:submission|request|message|inquiry|enquiry) (?:was )?(?:received|submitted|sent|successful)"),
+    ("weve_received", r"we(?:'|’)?ve received|received your"),
+    ("one_of_our_team", r"one of our \w+ (?:will|team)"),
+]
+THANKS_RX = re.compile("|".join(p for _, p in THANKS_PATTERNS), re.I)
 THANKS_URL_RX = re.compile(r"(?:^|[/_\-.?=&])(thank\w*|confirm\w*|success\w*|submitted|received|complete[d]?)(?:$|[/_\-.?=&])", re.I)
 ERROR_RX = re.compile(
     r"(?:is|are) required|please (?:enter|provide|select|fill|correct|enter a valid)|invalid (?:email|phone|zip)|"
@@ -51,7 +57,12 @@ class NetCall:
     post_bytes: int = 0
     post_keys: list[str] = field(default_factory=list)  # field NAMES only: values are never stored
     carries_lead: bool = False
-    body_ok: bool | None = None  # False if a JSON body says success:false / error
+    body_ok: bool | None = None       # EVIDENCE ONLY: obvious success (True) / failure (False) markers in the response body
+    explicit_reject: bool = False     # JSON body says success:false / error: the one body rule that stops http_post_ok counting
+    resp_content_type: str = ""
+    resp_bytes: int | None = None
+    body_snippet: str = ""            # <= 200 chars, tags stripped, lead values redacted
+    body_note: str = ""               # why no body was read: skipped (too large) / unavailable
 
     def summary(self) -> dict[str, Any]:
         d = dict(self.__dict__)
@@ -69,6 +80,7 @@ class Observation:
     form_after: bool = True
     page_block: str | None = None       # detect_block() on the page after the click (WAF / challenge page)
     challenge_widget: str | None = None  # visible CAPTCHA challenge: RECAPTCHA / HCAPTCHA / TURNSTILE
+    line_where: dict[str, str] = field(default_factory=dict)  # thank-you line -> "modal" | "page" | "iframe"
 
 
 @dataclass
@@ -77,14 +89,16 @@ class Verdict:
     reason: str
     signals: list[str]
     negatives: dict[str, Any] = field(default_factory=dict)
+    evidence: dict[str, Any] = field(default_factory=dict)  # what each signal was made of; never changes the decision
 
     def to_dict(self) -> dict[str, Any]:
-        return {"status": self.status, "reason": self.reason, "signals": self.signals, "negatives": self.negatives}
+        return {"status": self.status, "reason": self.reason, "signals": self.signals, "negatives": self.negatives,
+                "evidence": self.evidence}
 
 
 def post_ok(c: NetCall) -> bool:
     ok_status = 200 <= c.status < 300 or c.status in (301, 302, 303)
-    return c.method.upper() != "GET" and c.carries_lead and ok_status and c.body_ok is not False
+    return c.method.upper() != "GET" and c.carries_lead and ok_status and not c.explicit_reject
 
 
 def evaluate(o: Observation) -> Verdict:
@@ -95,6 +109,7 @@ def evaluate(o: Observation) -> Verdict:
     new_text = "\n".join(o.new_lines)
     if THANKS_RX.search(new_text):
         signals.append("thanks_text")
+    evidence = signal_evidence(o)
     before_path = urlparse(o.url_before).path + "?" + urlparse(o.url_before).query
     after = urlparse(o.url_after)
     if o.url_after.split("#")[0] != o.url_before.split("#")[0] and THANKS_URL_RX.search(after.path + "?" + after.query) \
@@ -115,14 +130,38 @@ def evaluate(o: Observation) -> Verdict:
     neg = {k: v for k, v in (("errors", errors), ("blocked", block)) if v}
 
     if block and len(signals) < 2:
-        return Verdict(BLOCKED, f"VERIFY: {block}", signals, neg)
+        return Verdict(BLOCKED, f"VERIFY: {block}", signals, neg, evidence)
     if errors and len(signals) < 2:
-        return Verdict("FAILED_SUBMIT", "VALIDATION_ERRORS: " + "; ".join(errors[:2])[:150], signals, neg)
+        return Verdict("FAILED_SUBMIT", "VALIDATION_ERRORS: " + "; ".join(errors[:2])[:150], signals, neg, evidence)
     if len(signals) >= 2 and not errors:
-        return Verdict(CONFIRMED, f"{len(signals)} signals: {', '.join(signals)}", signals, neg)
+        return Verdict(CONFIRMED, f"{len(signals)} signals: {', '.join(signals)}", signals, neg, evidence)
     why = "conflicting: error text visible with signals" if errors else \
         (f"only {len(signals)} signal ({signals[0]})" if signals else "no confirmation signal seen")
-    return Verdict(SUBMITTED_UNCONFIRMED, why, signals, neg)
+    return Verdict(SUBMITTED_UNCONFIRMED, why, signals, neg, evidence)
+
+
+def signal_evidence(o: Observation) -> dict[str, Any]:
+    """What the signals were made of (evidence only, never an input to the decision): the matched thank-you phrase, the
+    pattern, where on screen it was found, the lead POST's response, and a note when body and page disagree."""
+    ev: dict[str, Any] = {}
+    for ln in o.new_lines:
+        hit = next(((n, m.group(0)) for n, p in THANKS_PATTERNS if (m := re.search(p, ln, re.I))), None)
+        if hit:
+            ev["thanks_text"] = {"phrase": hit[1], "pattern": hit[0],
+                                 "pattern_regex": dict(THANKS_PATTERNS)[hit[0]], "line": ln[:200],
+                                 "where": o.line_where.get(ln, "page")}
+            break
+    lead = [c for c in o.calls if c.carries_lead]
+    if lead:
+        c = lead[-1]
+        ev["lead_post"] = {"url": c.url.split("?")[0], "status": c.status, "content_type": c.resp_content_type,
+                           "bytes": c.resp_bytes, "body_ok": c.body_ok, "body_snippet": c.body_snippet, "body_note": c.body_note}
+        if c.body_ok is False and "thanks_text" in ev:
+            ev["signals_conflict"] = ("the lead POST's response body looks like a failure while the page shows thank-you "
+                                      "text; the verdict was decided by the signal rules, not by the body")
+    if o.url_after != o.url_before:
+        ev["url_after"] = o.url_after.split("?")[0]
+    return ev
 
 
 # ---------------- observers (touch the page; used by the live path) ----------------
@@ -140,6 +179,49 @@ def _keys(body: str, content_type: str) -> list[str]:
     if "multipart" in content_type:
         return sorted(set(re.findall(r'name="([^"]+)"', body)))
     return sorted(parse_qs(body, keep_blank_values=True))
+
+
+MAX_BODY_BYTES = 256 * 1024   # a lead response bigger than this is not read at all
+SNIPPET_CHARS = 200
+_FAIL_RX = re.compile(r"\b(error|errors|failed|failure|invalid|exception|unauthori[sz]ed|forbidden|denied|not saved)\b", re.I)
+_OK_RX = re.compile(r"\b(success|successful|successfully|saved|thank you|received|submitted)\b", re.I)
+_REDACT = [re.compile(re.escape(m), re.I) for m in LEAD_MARKERS] + [
+    re.compile(r"\(?847\)?[\s.\-]*654[\s.\-]*3210"), re.compile(r"test inquiry - please disregard\.?", re.I),
+    re.compile(r'(?<=")(?:Test|Lead)(?=")'), re.compile(r"test@gmail\.com", re.I)]
+
+
+def sanitize_snippet(text: str) -> str:
+    """Short, single-line, tag-free, with every lead value replaced by [lead-value]: a response often echoes the form."""
+    t = re.sub(r"(?is)<(script|style).*?</\1>", " ", text)
+    t = re.sub(r"<[^>]+>", " ", t)
+    for rx in _REDACT:
+        t = rx.sub("[lead-value]", t)
+    return re.sub(r"\s+", " ", t).strip()[:SNIPPET_CHARS]
+
+
+def analyze_body(text: str, content_type: str) -> tuple[bool | None, bool]:
+    """-> (body_ok, explicit_reject). body_ok is EVIDENCE: True/False on obvious markers, else None.
+    explicit_reject is the one narrow rule that has always stopped http_post_ok from counting: a JSON object that says
+    success:false / error / status error|fail."""
+    if "json" in content_type or text.lstrip().startswith("{"):
+        try:
+            data = json.loads(text)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            d = {str(k).lower(): v for k, v in data.items()}
+            reject = d.get("success") is False or bool(d.get("error")) or str(d.get("status", "")).lower() in ("error", "fail", "failed")
+            if reject:
+                return False, True
+            if d.get("errors") or d.get("isvalid") is False or d.get("issuccess") is False:
+                return False, False
+            if d.get("success") is True or d.get("issuccess") is True or str(d.get("status", "")).lower() in ("ok", "success", "saved", "submitted"):
+                return True, False
+            return None, False
+    t = sanitize_snippet(text) if "<" in text else text
+    if _FAIL_RX.search(t[:2000]):
+        return False, False
+    return (True if _OK_RX.search(t[:2000]) else None), False
 
 
 class NetworkRecorder:
@@ -165,7 +247,7 @@ class NetworkRecorder:
             ct = req.headers.get("content-type") or ""
             call = NetCall(req.method, resp.url, resp.status, req.resource_type, ct, len(raw), _keys(body, ct), _carries_lead(body))
             self._calls.append(call)
-            if call.carries_lead and "json" in (resp.headers.get("content-type") or ""):
+            if call.carries_lead:
                 self._pending.append((call, resp))
             if self._sink:
                 self._sink(call.summary())
@@ -181,19 +263,34 @@ class NetworkRecorder:
     def calls(self) -> list[NetCall]:
         return list(self._calls)
 
+    def has_pending(self) -> bool:
+        return bool(self._pending)
+
     def check_bodies(self, guard: Any = None) -> None:
-        """Read each pending JSON body once (success:false / error means the site rejected the lead). Each read is
-        bounded by `guard(label, seconds)`, a watchdog guard: response.json() has no timeout of its own."""
+        """Read the lead POST's response body once per call: size-capped (skipped when content-length is over
+        MAX_BODY_BYTES, truncated otherwise) and bounded by `guard(label, seconds)`, a watchdog guard, because
+        response.body() has no timeout of its own. Fills body_ok / snippet as EVIDENCE; only `explicit_reject` (a JSON
+        success:false) can change what http_post_ok means."""
         while self._pending:
             call, resp = self._pending.pop(0)
             try:
-                with (guard("response_body", BODY_GUARD_S) if guard else nullcontext()):
-                    data = resp.json()
-                if isinstance(data, dict) and (data.get("success") is False or data.get("error")
-                                               or str(data.get("status", "")).lower() in ("error", "fail", "failed")):
-                    call.body_ok = False
+                call.resp_content_type = resp.headers.get("content-type") or ""
+                n = int(resp.headers.get("content-length") or -1)
             except Exception:
-                pass
+                n = -1
+            if n > MAX_BODY_BYTES:
+                call.resp_bytes, call.body_note = n, f"skipped: content-length {n} is over the {MAX_BODY_BYTES}-byte cap"
+                continue
+            try:
+                with (guard("response_body", BODY_GUARD_S) if guard else nullcontext()):
+                    raw = resp.body()
+            except Exception as e:  # e.g. a redirect response has no body
+                call.body_note = f"unavailable: {type(e).__name__}"
+                continue
+            call.resp_bytes = len(raw)
+            text = raw[:MAX_BODY_BYTES].decode("utf-8", "replace")
+            call.body_snippet = sanitize_snippet(text)
+            call.body_ok, call.explicit_reject = analyze_body(text, call.resp_content_type)
 
 
 BODY_GUARD_S = 6.0
@@ -233,6 +330,30 @@ def page_lines(page: Any) -> set[str]:
     return lines
 
 
+_MODAL_TEXT_JS = """() => { const out = new Set();
+  const shown = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 50 && r.height > 50 && s.display !== 'none' && s.visibility !== 'hidden'; };
+  const cands = new Set(document.querySelectorAll('[role=dialog],[aria-modal=true],dialog'));
+  for (const e of document.body ? document.body.querySelectorAll('*') : []) { if (getComputedStyle(e).position === 'fixed') cands.add(e); }
+  for (const c of cands) if (shown(c)) for (const l of (c.innerText || '').split('\\n')) { const t = l.trim(); if (t) out.add(t); }
+  return [...out]; }"""
+
+
+def locate_lines(page: Any, lines: list[str]) -> dict[str, str]:
+    """Where on screen each line was found: 'iframe' (a child frame), 'modal' (inside a dialog / fixed-position
+    container of the main frame) or 'page'. Evidence only."""
+    out: dict[str, str] = {}
+    for fr in page.frames:
+        try:
+            here = set(_frame_eval(fr, _LINES_JS))
+            modal = set(_frame_eval(fr, _MODAL_TEXT_JS)) if fr == page.main_frame else set()
+        except Exception:
+            continue
+        for ln in lines:
+            if ln in here and ln not in out:
+                out[ln] = "iframe" if fr != page.main_frame else ("modal" if ln in modal else "page")
+    return out
+
+
 def form_present(page: Any, group_key: tuple) -> bool:
     from .form import _gkey, scan_frames
 
@@ -258,10 +379,18 @@ def read_observation(page: Any, recorder: "NetworkRecorder", before_url: str, be
         block = detect_block(page, None)
     if block in EMBEDDED_WIDGET_KINDS:  # an embedded reCAPTCHA badge is not a block; a visible challenge is (widget above)
         block = None
+    new_lines = sorted(page_lines(page) - before_lines)
+    where: dict[str, str] = {}
+    hits = [ln for ln in new_lines if THANKS_RX.search(ln)]
+    if hits:
+        try:
+            where = locate_lines(page, hits)
+        except Exception:
+            pass
     return Observation(
         calls=recorder.calls(), url_before=before_url, url_after=page.url,
-        new_lines=sorted(page_lines(page) - before_lines), form_before=True, form_after=form_present(page, group_key),
-        page_block=block, challenge_widget=widget)
+        new_lines=new_lines, form_before=True, form_after=form_present(page, group_key),
+        page_block=block, challenge_widget=widget, line_where=where)
 
 
 def observe(page: Any, recorder: "NetworkRecorder", before_url: str, before_lines: set[str],
@@ -305,9 +434,18 @@ def wait_for_verdict(page: Any, recorder: "NetworkRecorder", before_url: str, be
         except Exception:
             obs = Observation(calls=recorder.calls(), url_before=before_url, url_after=before_url)
         verdict = evaluate(obs)
+        final = verdict.status in (CONFIRMED, BLOCKED) or time.time() >= deadline
+        if final and recorder.has_pending():  # the lead response body is evidence we always want before we stop
+            try:
+                recorder.check_bodies(guard)
+            except Exception:
+                pass
+            obs = dataclasses.replace(obs, calls=recorder.calls())
+            verdict = evaluate(obs)
+            final = verdict.status in (CONFIRMED, BLOCKED) or time.time() >= deadline
         if on_poll:
             on_poll(polls, time.time() - t0, obs)
-        if verdict.status in (CONFIRMED, BLOCKED) or time.time() >= deadline:
+        if final:
             recorder.stop()
             return verdict, obs, polls
         page.wait_for_timeout(poll_ms)

@@ -108,7 +108,13 @@ class Dealer(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        if self.mode == "hang_body":  # headers arrive, the body never completes: response.json() would block forever
+        if self.mode == "huge_body":  # declares 50 MB, sends a little, stalls: the body must be SKIPPED, never read
+            self.send_header("Content-Length", "50000000")
+            self.end_headers()
+            self.wfile.write(b'{"success": true, "pad": "' + b"x" * 900)
+            self.wfile.flush()
+            time.sleep(120)
+        elif self.mode == "hang_body":  # headers arrive, the body never completes: response.json() would block forever
             self.send_header("Content-Length", "1000")
             self.end_headers()
             self.wfile.write(b'{"succ')
@@ -145,6 +151,7 @@ def test_response_body_that_never_completes_ends_as_verify_timeout_within_budget
     p, d, r, led, _ = run_cli(dealer, tmp_path, "hang_body", verify_budget=12)
     assert r["status"] == "SUBMITTED_UNCONFIRMED" and r["reason"] == "VERIFY_TIMEOUT", p.stdout[-600:]
     assert "http_post_ok" in r["signals"]                                  # the 200 on the lead POST was collected before the stall
+    assert r["verdict"]["evidence"]["lead_post"]["status"] == 200          # ...and so was the response's status
     assert r["verdict"]["negatives"]["stalled_in"] == "response_body"      # the per-call guard fired, not just the phase deadline
     # finished inside the budget: result.json was written within verify_budget (+ slack) of the ledger's pre-click entry
     at = time.mktime(time.strptime(next(iter(led["domains"].values()))["attempts"][0]["at"], "%Y-%m-%dT%H:%M:%S"))

@@ -49,7 +49,7 @@ def test_analytics_post_plus_closing_form_is_not_confirmed():
 
 
 def test_post_with_success_false_body_is_not_a_signal():
-    bad = NetCall("POST", "https://crm.example/lead", 200, "xhr", "application/json", 90, [], True, body_ok=False)
+    bad = NetCall("POST", "https://crm.example/lead", 200, "xhr", "application/json", 90, [], True, explicit_reject=True)
     assert evaluate(obs(calls=[bad], form_after=False)).signals == ["form_gone"]
 
 
