@@ -10,7 +10,7 @@ from typing import Any
 
 from playwright.sync_api import Frame, Page
 
-from . import budget
+from . import budget, consent
 from .dealer import extract_zip
 from .models import StageResult
 from .overlays import ensure_clickable
@@ -355,7 +355,7 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
         elif any(g["reqAttr"] or (g["required"] and g["state"] == "ok") for g in grp):
             required_skipped.append({"role": "radio", "field": name, "name": name, "reason": "required-radio-not-fillable"})
     for f in fields:
-        info = {"role": f["role"], "field": _desc(f)[:50], "name": f["name"] or f["id"]}
+        info = {"role": f["role"], "field": _desc(f)[:50], "name": f["name"] or f["id"], "idx": f["idx"]}
         role = f["role"]
 
         def skip(reason: str) -> None:
@@ -548,9 +548,22 @@ def find_and_fill(page: Page, ev, dealer_zip: str | None, vehicle: dict | None =
     form = found["form"]
     if not form:
         return result(False, "NO_FORM_FOUND", dealer_zip=dealer_zip, trigger_tries=found["tries"])
+    # Consent banners can appear late and sit on top of the form. Same check as before submit; a dismissal that closes the
+    # modal sends us back through the normal form path once.
+    first = next((x for x in form["group"]["fields"] if x["state"] == "ok"), None)
+    if first is not None:
+        ban = consent.dismiss_banner(page, form["frame"].locator(f'[data-leadbot-idx="{first["idx"]}"]'), log, "pre-fill", "overlap")
+        if ban["dismissed"] and not consent.first_field_visible(form):
+            log.info("consent-banner: the dismissal closed the form; re-opening it once before filling")
+            found = find_form(page, log)
+            form = found["form"]
+            ban["event"]["form_restored"] = "reopened-before-fill" if form else "FAILED"
+            if not form:
+                return result(False, "NO_FORM_FOUND", dealer_zip=dealer_zip, trigger_tries=found["tries"], note="form closed by consent-banner dismissal")
     mode = form_mode(form, page)
     captcha = sorted({k for fr in page.frames for k in ("recaptcha", "hcaptcha", "turnstile") if k in fr.url.lower()})
     res = fill_form(page, form, dealer_zip, log)
+    form["filled"], form["dealer_zip"] = res["filled"], dealer_zip  # lets the live path verify / redo the fill after a banner
     if keep is not None:  # the live path needs the live frame/group objects (not JSON-serialisable)
         keep["form"] = form
     detail = {**describe_form(form, vehicle), "mode": mode, "trigger": form["trigger"], "frame_url": form["frame"].url[:120], "form_id": form["group"]["id"],

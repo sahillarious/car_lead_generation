@@ -41,6 +41,8 @@ class RunResult:
     form_info: dict[str, Any] = field(default_factory=dict)  # heading, vehicle title near the form, form_kind
     verdict: dict[str, Any] = field(default_factory=dict)  # live runs: status, reason, signals, negatives
     widgets_dismissed: list[dict[str, Any]] = field(default_factory=list)  # floating widgets closed/hidden (display:none)
+    banner_dismissed: list[dict[str, Any]] = field(default_factory=list)  # consent banners clicked away: control, container, timing
+    banner_not_dismissed: list[dict[str, Any]] = field(default_factory=list)  # banners met with no privacy-preserving control
     browser: dict[str, Any] = field(default_factory=dict)  # which browser build produced this result
     started_at: str = ""
     total_seconds: float = 0.0

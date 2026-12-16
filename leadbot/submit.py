@@ -15,7 +15,7 @@ from typing import Any
 
 from playwright.sync_api import Frame, Page
 
-from . import budget, ledger
+from . import budget, consent, ledger
 from .form import FINAL_RX, NEXT_RX, _gkey, advance_if_safe, multi_step_button
 from .overlays import ensure_clickable
 from .models import BLOCKED, CONFIRMED, SUBMITTED_UNCONFIRMED
@@ -120,7 +120,23 @@ def submit_and_verify(page: Page, form: dict, url: str, ev: Any, ledger_path: Pa
     if btn is None:
         return Verdict("FAILED_SUBMIT", "NO_SUBMIT_BUTTON", []), extra
     extra["button"] = st.button = (btn.inner_text(timeout=2000) or btn.get_attribute("value") or "").strip()[:50]
+    # A consent banner that appeared late may sit on the button. Judged first (before ensure_clickable would try its own
+    # close-control heuristics) so the order is always: Deny/Reject/Necessary-only, then Close. This is NOT the submit click.
+    ban = consent.dismiss_banner(page, btn, log, "submit", "covering")
+    if ban["found"]:
+        extra["consent_banner"] = {k: ban.get(k) for k in ("dismissed", "control", "rank", "seen")}
+    if ban["dismissed"]:
+        ok, why = consent.ensure_form_intact(page, form, log)
+        ban["event"]["form_restored"] = why
+        if not ok:  # never submit a degraded form
+            return Verdict("FAILED_SUBMIT", f"FORM_LOST_AFTER_BANNER: {why}"[:150], []), extra
+        btn = find_submit_button(form)
+        if btn is None:
+            return Verdict("FAILED_SUBMIT", "NO_SUBMIT_BUTTON", []), extra
+        extra["button"] = st.button = (btn.inner_text(timeout=2000) or btn.get_attribute("value") or "").strip()[:50]
     if not ensure_clickable(page, btn, log):
+        if ban["found"] and not ban["dismissed"]:
+            log.info("consent-banner: submit stays covered; controls seen: %s", ban["seen"])
         return Verdict("FAILED_SUBMIT", "SUBMIT_NOT_CLICKABLE", []), extra
 
     before_url, before_lines, key = page.url, page_lines(page), _gkey(form)

@@ -8,7 +8,7 @@ from typing import Any
 
 from playwright.sync_api import Page
 
-from . import browser, budget, form, inventory, ledger, overlays, submit, vehicle
+from . import browser, budget, consent, form, inventory, ledger, overlays, submit, vehicle
 from .dealer import detect_platform, extract_zip
 from .evidence import Evidence
 from .models import BLOCKED, CONFIRMED, DRY_RUN_OK, TIMEOUT, RunResult, StageResult
@@ -61,6 +61,7 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
     res = RunResult(input_url=url, live=live, status="IN_PROGRESS", started_at=datetime.now().isoformat(timespec="seconds"))
     t0 = time.time()
     overlays.WIDGET_ACTIONS.clear()
+    consent.reset()
     ev.log.info("run %s (%s) budget=%ss", url, "LIVE" if live else "dry-run", budget_s)
     cur = {"stage": "HOMEPAGE"}
     st = submit.LiveState()
@@ -69,6 +70,8 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
     def finish(stage: StageResult | None, verdict: Any = None, forced: tuple[str, str] | None = None) -> None:
         res.total_seconds = round(time.time() - t0, 2)
         res.widgets_dismissed = list(overlays.WIDGET_ACTIONS)
+        res.banner_dismissed = [e for e in consent.EVENTS if e["dismissed"]]
+        res.banner_not_dismissed = [e for e in consent.EVENTS if not e["dismissed"]]
         if forced is not None:
             res.status, res.reason = forced
         elif verdict is not None:  # live: the verdict decides the final status
@@ -162,7 +165,7 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
             live_stages(verdict, t1)
         else:  # failed before (or at) the click
             stage = "FORM" if verdict.status == "FAILED_FORM" else "SUBMIT"
-            res.stages.append(StageResult(stage, False, verdict.reason, {"multi_step": extra.get("multi_step")}, None, round(time.time() - t1, 2), ev.screenshot(page, "submit_failed")))
+            res.stages.append(StageResult(stage, False, verdict.reason, {"multi_step": extra.get("multi_step"), "consent_banner": extra.get("consent_banner")}, None, round(time.time() - t1, 2), ev.screenshot(page, "submit_failed")))
         finish(None, verdict)
 
     def on_budget(page: Page, e: budget.SiteTimeout) -> None:
