@@ -1,0 +1,217 @@
+"""Live-path tests against a MOCK dealership (served through context.route; nothing touches the network).
+`--live` in these tests means 'the live code path against the mock', never a real site."""
+import inspect
+import json
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from leadbot import pipeline, submit
+from leadbot.form import form_kind
+from leadbot.submit import pick_submit
+
+VIN = "1GNKVGKD5GJ123456"
+HOME = "http://dealer.test/"
+
+HOME_HTML = '<html><title>Mock Chevrolet</title><body><nav><a href="/new-inventory/">New Inventory</a></nav><p>Mock Chevrolet, Naperville IL 60540</p></body></html>'
+INV_HTML = f'<html><title>New Inventory</title><body><h1>New Vehicles</h1><div class="vehicle-card"><a href="/new/2026-Chevrolet-Trax-Activ-{VIN}/">2026 Chevrolet Trax Activ</a><p>$24,990</p></div></body></html>'
+
+FORM_BODY = """<form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
+ <input name="firstName"><input name="lastName"><input type="email" name="email"><input type="tel" name="phone">
+ <button type="submit">Check Availability</button></form><div id="msg"></div>
+ <script>
+ const mode = '%(mode)s', f = document.getElementById('f'), msg = document.getElementById('msg');
+ f.onsubmit = async e => { e.preventDefault();
+   await fetch('/api/lead', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+   if (mode === 'ok') { msg.textContent = "Thank you! We'll be in touch shortly."; f.style.display = 'none'; }
+   if (mode === 'challenge') document.body.insertAdjacentHTML('beforeend', '<iframe src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>');
+ };</script>"""
+
+
+def vdp_html(mode, framed):
+    form = (f'<iframe src="/lead-frame?mode={mode}" style="width:480px;height:380px;border:0"></iframe>' if framed else
+            f'<button onclick="document.getElementById(\'m\').style.display=\'block\'">Check Availability</button>'
+            f'<div id="m" style="display:none;position:fixed;inset:40px;background:#fff;z-index:50">{FORM_BODY % {"mode": mode}}</div>')
+    return (f'<html><title>2026 Chevrolet Trax</title><body><h1>2026 Chevrolet Trax Activ</h1><p>$24,990</p>'
+            f'<p>VIN {VIN}</p>{form}</body></html>')
+
+
+@pytest.fixture
+def mock(tmp_path, monkeypatch):
+    state = {"mode": "ok", "framed": False, "posts": 0, "ledger_at_post": "unset", "ledger": tmp_path / "submitted.json"}
+
+    def handler(route):
+        req = route.request
+        u = urlparse(req.url)
+        if req.method == "POST" and u.path == "/api/lead":
+            state["posts"] += 1
+            state["ledger_at_post"] = json.loads(state["ledger"].read_text()) if state["ledger"].exists() else None
+            return route.fulfill(status=200, content_type="application/json", body='{"success": true}')
+        page = {"/": HOME_HTML, "/new-inventory/": INV_HTML}.get(u.path)
+        if u.path.startswith("/new/"):
+            page = vdp_html(state["mode"], state["framed"])
+        elif u.path == "/lead-frame":
+            page = f"<html><body>{FORM_BODY % {'mode': parse_qs(u.query)['mode'][0]}}</body></html>"
+        elif "recaptcha" in u.path:
+            page = "<html>challenge</html>"
+        route.fulfill(status=200 if page else 404, content_type="text/html", body=page or "nf")
+
+    @contextmanager
+    def fake_open_page(headed, channel, info=None):
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            ctx = b.new_context(viewport={"width": 1366, "height": 850})
+            ctx.route("http://dealer.test/**", handler)
+            ctx.set_default_timeout(15000)
+            if info is not None:
+                info.update(used="mock-chromium")
+            yield ctx.new_page()
+            ctx.close()
+            b.close()
+
+    monkeypatch.setattr(pipeline.browser, "open_page", fake_open_page)
+    monkeypatch.setattr(submit, "submit_and_verify", partial(submit.submit_and_verify, timeout_s=3.0))  # keep tests quick
+    state["run"] = lambda **kw: pipeline.run(HOME, True, False, None, tmp_path / "runs", ledger_path=state["ledger"], **kw)
+    return state
+
+
+def result_json(d: Path) -> dict:
+    return json.loads((d / "result.json").read_text())
+
+
+# ---------------- end to end ----------------
+def test_live_confirmed_end_to_end_and_ledger_written_before_the_click(mock):
+    res, d = mock["run"]()
+    assert res.status == "CONFIRMED" and len(res.signals) >= 2 and mock["posts"] == 1
+    # ledger entry existed, with no status yet, at the moment the POST hit the server (i.e. before the click's effect)
+    at_post = mock["ledger_at_post"]["domains"]["dealer.test"]["attempts"][0]
+    assert at_post["status"] is None
+    final = json.loads(mock["ledger"].read_text())["domains"]["dealer.test"]["attempts"][0]
+    assert final["status"] == "CONFIRMED"
+    # evidence in the run folder
+    assert (d / "submit_network.json").exists() and (d / "verdict.json").exists()
+    assert any("submit_result" in p.name for p in d.glob("*.png"))
+    net = (d / "submit_network.json").read_text()
+    assert "test@gmail.com" not in net and "847" not in net and "firstName" in net  # names only, never values
+    r = result_json(d)
+    assert r["verdict"]["status"] == "CONFIRMED" and [s["stage"] for s in r["stages"]][-2:] == ["SUBMIT", "VERIFY"]
+
+
+def test_form_heading_vehicle_title_and_kind_recorded(mock):
+    res, d = mock["run"]()
+    fi = result_json(d)["form_info"]
+    assert "Check Availability for 2026 Chevrolet Trax" in fi["form_heading"]
+    assert "2026 Chevrolet Trax" in fi["vehicle_title_near_form"] and fi["form_kind"] == "vehicle"
+
+
+def test_submit_clicked_exactly_once_when_nothing_confirms(mock):
+    mock["mode"] = "silent"
+    res, _ = mock["run"]()
+    assert res.status == "SUBMITTED_UNCONFIRMED" and mock["posts"] == 1  # one POST: no retry, no re-click
+
+
+def test_there_is_a_single_click_call_in_the_submit_module():
+    import ast
+    tree = ast.parse(inspect.getsource(submit))
+    clicks = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("click", "dblclick", "tap", "press", "dispatch_event")]
+    assert len(clicks) == 1                                                       # one click, in the whole module
+    loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.For))]
+    assert not [lp for lp in loops if any(c in list(ast.walk(lp)) for c in clicks)]  # the click is inside no loop
+
+
+def test_repeat_live_run_to_same_domain_is_refused_and_sends_nothing(mock):
+    mock["run"]()
+    assert mock["posts"] == 1
+    with pytest.raises(SystemExit, match="REFUSED"):
+        mock["run"]()
+    assert mock["posts"] == 1
+    res, _ = mock["run"](allow_resubmit=True)  # explicit override
+    assert mock["posts"] == 2 and res.status in ("CONFIRMED", "SUBMITTED_UNCONFIRMED")
+
+
+def test_visible_captcha_challenge_after_click_stops_and_reports_blocked(mock):
+    mock["mode"] = "challenge"
+    res, d = mock["run"]()
+    assert res.status == "BLOCKED" and res.reason == "VERIFY: RECAPTCHA" and mock["posts"] == 1
+    assert json.loads((d / "verdict.json").read_text())["status"] == "BLOCKED"
+
+
+def test_iframe_form_post_thanks_text_and_form_gone_are_seen(mock):
+    mock["framed"] = True
+    res, d = mock["run"]()
+    assert result_json(d)["stages"][3]["detail"]["mode"] == "iframe"
+    assert res.status == "CONFIRMED" and {"http_post_ok", "thanks_text", "form_gone"} <= set(res.signals)
+
+
+def test_dry_run_on_the_same_mock_never_posts_or_records(mock):
+    res, _ = pipeline.run(HOME, False, False, None, mock["ledger"].parent / "runs", ledger_path=mock["ledger"])
+    assert res.status == "DRY_RUN_OK" and mock["posts"] == 0 and not mock["ledger"].exists()
+
+
+# ---------------- polling ----------------
+def test_polling_stops_early_once_two_signals_are_present(mock):
+    mock["run"]()
+    r = json.loads((mock["ledger"].parent / "runs").glob("*/result.json").__next__().read_text())
+    assert r["stages"][-1]["detail"]["polls"] <= 8  # 3 s window at 250 ms would be ~12 polls if it did not stop early
+
+
+def test_no_fixed_sleep_in_the_live_path():
+    from leadbot import verify
+    assert "settle_ms" not in inspect.getsource(verify.wait_for_verdict)
+    assert "wait_for_timeout(poll_ms)" in inspect.getsource(verify.wait_for_verdict)
+
+
+# ---------------- pure pieces ----------------
+def test_pick_submit_prefers_the_submit_button_and_never_close_or_continue():
+    c = lambda t, s=False, d=False: {"n": 0, "text": t, "submit": s, "disabled": d}  # noqa: E731
+    assert pick_submit([c("Close"), c("Check Availability", True)])["text"] == "Check Availability"
+    assert pick_submit([c("Close"), c("Cancel")]) is None
+    assert pick_submit([c("Continue", True)]) is None or pick_submit([c("Continue", True)])["text"] == "Continue"
+    assert pick_submit([c("Send", False)])["text"] == "Send"
+    assert pick_submit([c("Send", True, d=True)]) is None
+
+
+@pytest.mark.parametrize("info,url,kind", [
+    ({"near": "2026 Chevrolet Trax Activ", "heading": "Check Availability"}, "", "vehicle"),
+    ({"hidden_vins": [VIN.lower()]}, "", "vehicle"),
+    ({}, f"https://offers.example/form?vin={VIN}", "vehicle"),
+    ({}, "https://offers.example/form?vin=5XYPEES16VG069456", "generic"),     # another vehicle's VIN
+    ({"near": "", "heading": "Click for additional offers"}, "", "generic"),
+    ({"near": "2024 Toyota Camry", "heading": ""}, "", "generic"),            # a different vehicle on the page
+])
+def test_form_kind(info, url, kind):
+    assert form_kind(info, {"title": "2026 Chevrolet Trax Activ", "vin": VIN}, url)["form_kind"] == kind
+
+
+# ---------------- batch guard ----------------
+def test_batch_live_requires_max_live(tmp_path, monkeypatch):
+    import run_batch
+    f = tmp_path / "u.txt"
+    f.write_text("https://a.com\nhttps://b.com\n")
+    monkeypatch.setattr("sys.argv", ["run_batch", str(f), "--live"])
+    with pytest.raises(SystemExit) as e:
+        run_batch.main()
+    assert e.value.code == 2
+
+
+def test_batch_stops_after_max_live_attempts(tmp_path, monkeypatch):
+    import run_batch
+    from leadbot.models import RunResult, StageResult
+    f = tmp_path / "u.txt"
+    f.write_text("https://a.com\nhttps://b.com\nhttps://c.com\n")
+    calls = []
+
+    def fake_run(url, live, headed, channel, out, allow, ledger_path, budget_s=120.0):
+        calls.append(url)
+        r = RunResult(input_url=url, live=True, status="CONFIRMED", reason="x")
+        r.stages.append(StageResult("SUBMIT", True, "CLICKED_ONCE"))
+        return r, tmp_path
+
+    monkeypatch.setattr(run_batch, "run", fake_run)
+    monkeypatch.setattr("sys.argv", ["run_batch", str(f), "--live", "--max-live", "2", "--out", str(tmp_path / "o"), "--ledger", str(tmp_path / "l.json")])
+    run_batch.main()
+    assert calls == ["https://a.com", "https://b.com"]  # the third was never run

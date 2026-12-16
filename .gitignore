@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+runs/
+.pytest_cache/
+submitted.json
+batch*.log
+runs_*/
+*.tmp
+submitted.json.tmp
+.local-browsers/
+ms-playwright/
+.claude/
+*.egg-info/

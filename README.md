@@ -1,0 +1,58 @@
+# leadbot
+
+Deterministic (no LLM at runtime) CLI that finds a dealership's new-inventory page, opens a vehicle page, fills a
+test lead form and, only with `--live`, submits it and reports whether the site confirmed receipt.
+
+    python -m leadbot https://www.example-dealer.com/            # dry run: fills the form, submits nothing
+    python -m leadbot https://www.example-dealer.com/ --live     # real submission (one per domain, see ledger)
+
+_Work in progress: Stage 5 will expand this README (sites tested live, blockers, limitations)._
+
+## Structural rules vs. vocabulary
+
+Everything is generic; nothing branches on a domain or brand. Two kinds of rule exist, and fixes are labelled as such:
+
+- **Structural**: how the page is built (visibility, overlap, frames, fixed-position containers, navigation by click).
+- **Vocabulary**: word and class-name lists that will need extending as new sites appear: link/button wording
+  (`inventory.py` rules, `TRIGGERS` and the stem tier, `NEVER_CLICK`, consent-button patterns, thank-you/error wording in
+  `verify.py`), the **vendor-flavoured card-click selectors** (`CARD_SELECTORS` in `vehicle.py`, last-resort fallback only),
+  and the platform fingerprints in `dealer.py` (reporting only, they never change behaviour).
+
+The development site list is `examples/dev_sites.txt`.
+
+## Results depend on the browser
+
+The tool uses the browser installed on the machine, in this order: **Google Chrome, then Microsoft Edge, then
+Playwright's bundled Chromium**. The browser actually used (and its version and user agent) is written to every
+`result.json` under `browser`. `--browser-channel chrome|msedge|chromium` forces one (no silent fallback).
+
+This matters: on 4 of the 13 development sites the bundled Chromium is blocked by Akamai ("Access Denied") on the
+homepage while installed Chrome passes (see `BLOCKERS.md`, blocker 2). If Chrome and Edge are both missing the tool
+still runs on bundled Chromium, but expect more `BLOCKED` results on sites behind that kind of protection.
+
+## Submission ledger
+
+Every live submit creates a real lead, so `submitted.json` (local, gitignored) records the domain right **before** the
+submit click and fills in the outcome afterwards. A later live submit to the same domain is **refused only when an
+earlier attempt may have created a lead**: it ended `CONFIRMED` or `SUBMITTED_UNCONFIRMED`, it has no recorded outcome
+(the run crashed or was killed after the click), or the click itself errored. The refusal message says which, says the
+earlier attempt "may have created a real lead", and names `--allow-resubmit`, the explicit override. Attempts that
+provably created none (`BLOCKED`, or `FAILED_SUBMIT` from validation errors) do not block a retry.
+`run_batch.py --live` additionally requires `--max-live N` and stops after N submit attempts.
+
+## Time limits and hangs
+
+- **Per-site budget** (`--budget`, default 120 s): checked between steps. When it runs out the run stops with a
+  screenshot and ends as `TIMEOUT`, or `BLOCKED` if a block page was visible. It stops applying once the submit click
+  has happened, so a slow site cannot cut verification short.
+- **Post-click watchdog** (`--verify-budget`, default 20 s): after the click, a watchdog thread guards the whole
+  verification phase and each individual call in it (response-body read, page poll, screenshot). If one stalls it writes
+  `verdict.json`, `result.json` and the ledger outcome from what was already collected, then ends the process. The
+  verdict is `SUBMITTED_UNCONFIRMED: VERIFY_TIMEOUT` (a stalled call is **not** treated as a failed submit); 2+ signals
+  already seen still count as `CONFIRMED`, and a known block as `BLOCKED`.
+- **Evidence as it arrives**: each lead-related network event is appended to `network_events.jsonl` (field names only),
+  a screenshot is taken ~2 s after the click (`*_post_click_2s.png`), and `result.json` is rewritten after every stage
+  (`status: IN_PROGRESS` until the run ends), so a hang still leaves evidence.
+- `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch.
+
+Final statuses: `CONFIRMED`, `SUBMITTED_UNCONFIRMED`, `BLOCKED`, `FAILED_<stage>`, `TIMEOUT`, `DRY_RUN_OK`.
