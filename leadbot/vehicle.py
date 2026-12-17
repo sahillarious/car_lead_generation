@@ -8,10 +8,11 @@ from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import Page
 
 from . import budget
-from .browser import detect_block, navigate_ex
+from .browser import detect_block, navigate_ex, settle
 from .inventory import same_site
 from .models import StageResult
 from .overlays import ensure_clickable
+from .timing import timed, timed_fn  # noqa: F401
 
 VIN_RX = re.compile(r"(?<![A-Za-z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])", re.I)
 VIN_STRICT = re.compile(r"(?<![A-Za-z0-9])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])")
@@ -83,14 +84,40 @@ _LINKS_JS = """() => [...document.querySelectorAll('a[href]')].map(a => {
 CARD_SELECTORS = '[data-vin], [class*="vehicle-card"], [class*="inventory-item"], [class*="vehicle-item"], [class*="srp-list-item"], [class*="result-item"]'
 
 
+SCROLL_QUIET_MS = 300   # after a scroll step: link count unchanged this long = lazy cards have loaded
+SCROLL_STEP_MAX_MS = 900
+
+
+def _links_quiet(page: Page, quiet_ms: int = SCROLL_QUIET_MS, max_ms: int = SCROLL_STEP_MAX_MS) -> None:
+    """Condition wait in place of a fixed sleep: return once the number of links stops changing for quiet_ms
+    (lazy-loaded vehicle cards add links), at most max_ms."""
+    t0 = time.time()
+    last, since = None, t0
+    while True:
+        try:
+            n = page.evaluate("() => document.querySelectorAll('a[href]').length")
+        except Exception:
+            n = None
+        now = time.time()
+        if n != last:
+            last, since = n, now
+        elif (now - since) * 1000 >= quiet_ms:
+            return
+        if (now - t0) * 1000 >= max_ms:
+            return
+        page.wait_for_timeout(100)
+
+
+@timed_fn("vdp.scroll")
 def _scroll(page: Page) -> None:
     for _ in range(3):
         page.mouse.wheel(0, 900)
-        page.wait_for_timeout(500)
+        _links_quiet(page)
     page.evaluate("window.scrollTo(0, 0)")
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(150)
 
 
+@timed_fn("vdp.check")
 def _looks_like_vdp(page: Page, inv_url: str) -> str | None:
     """Return rejection reason or None."""
     if page.url.split("#")[0].rstrip("/") == inv_url.split("#")[0].rstrip("/"):
@@ -108,6 +135,7 @@ def _looks_like_vdp(page: Page, inv_url: str) -> str | None:
     return "no-vin-or-price"
 
 
+@timed_fn("vdp.info")
 def vehicle_info(page: Page, source: str, heuristics: list[str]) -> dict:
     try:
         h1 = page.locator("h1").first.inner_text(timeout=2000).strip()[:120]
@@ -157,18 +185,24 @@ def find_vehicle(page: Page, inv_url: str, ev) -> StageResult:
             return result(True, "OK_LINK", vehicle=vehicle_info(page, "link", c["heuristics"]))
         if block:
             blocked_kinds.append(block)
-        page.goto(inv_url, wait_until="domcontentloaded")  # back to inventory for the next try
+        with timed("vdp.back"):
+            page.goto(inv_url, wait_until="domcontentloaded")  # back to inventory for the next try
 
     # Fallback: click the first vehicle card.
     try:
         page.goto(inv_url, wait_until="domcontentloaded")
-        page.wait_for_timeout(1500)
+        settle(page, max_s=2.5)  # condition wait (was a fixed 1.5 s)
         card = page.locator(CARD_SELECTORS).first
         if card.count():
             target = card.locator("a[href]").first if card.locator("a[href]").count() else card
             if ensure_clickable(page, target, log):
+                before = page.url
                 target.click(timeout=4000)
-                page.wait_for_timeout(2500)
+                try:  # condition wait (was a fixed 2.5 s): the URL changes, then the page settles
+                    page.wait_for_url(lambda u: u != before, timeout=4000, wait_until="domcontentloaded")
+                except Exception:
+                    pass
+                settle(page, max_s=2.5)
                 bad = _looks_like_vdp(page, inv_url)
                 attempts.append({"url": page.url, "source": "card-click", "rejected": bad})
                 if bad is None:

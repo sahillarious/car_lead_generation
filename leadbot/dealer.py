@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from playwright.sync_api import Page
+from .timing import timed, timed_fn  # noqa: F401
 
 _STATES = ("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM "
            "NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY").split()
@@ -53,6 +54,7 @@ def zip_from_text(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+@timed_fn("dealer.zip")
 def extract_zip(page: Page) -> tuple[str | None, str | None]:
     """(zip, source). Order: JSON-LD PostalAddress, footer text, address/contact elements, body text."""
     try:
@@ -88,5 +90,6 @@ PLATFORMS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+@timed_fn("dealer.platform")
 def detect_platform(html: str) -> list[str]:
     return [n for n, rx in PLATFORMS if rx.search(html)] or ["unknown"]

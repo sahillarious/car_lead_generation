@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from playwright.sync_api import ElementHandle, Locator, Page
+from .timing import timed, timed_fn  # noqa: F401
 
 # In-page: clicks one close-like control inside each visible root that does not contain `keep`.
 _CLOSE_FN = """({roots, keep}) => {
@@ -107,6 +108,7 @@ def _anchor(page: Page, h: ElementHandle) -> ElementHandle:
     return h
 
 
+@timed_fn("overlays.clear")
 def clear_overlays(page: Page, log: Any, keep: ElementHandle | None = None) -> list[str]:
     """Escape, then close controls inside visible dialogs. Returns what was clicked.
 
@@ -130,6 +132,7 @@ def clear_overlays(page: Page, log: Any, keep: ElementHandle | None = None) -> l
     return clicked
 
 
+@timed_fn("overlays.ensure_clickable")
 def ensure_clickable(page: Page, target: Locator, log: Any) -> bool:
     """Call before clicking/typing. True if the target is visible and not covered."""
     try:

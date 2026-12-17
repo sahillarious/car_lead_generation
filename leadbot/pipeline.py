@@ -8,7 +8,7 @@ from typing import Any
 
 from playwright.sync_api import Page
 
-from . import browser, budget, consent, form, inventory, ledger, overlays, submit, vehicle
+from . import browser, budget, consent, form, inventory, ledger, overlays, submit, timing, vehicle
 from .dealer import detect_platform, extract_zip, single_platform
 from .evidence import Evidence
 from .models import BLOCKED, CONFIRMED, DRY_RUN_OK, TIMEOUT, RunResult, StageResult
@@ -62,13 +62,22 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
     t0 = time.time()
     overlays.WIDGET_ACTIONS.clear()
     consent.reset()
+    timing.reset()
     ev.log.info("run %s (%s) budget=%ss", url, "LIVE" if live else "dry-run", budget_s)
     cur = {"stage": "HOMEPAGE"}
     st = submit.LiveState()
     wd = Watchdog(exit_fn)
 
+    def visit(u: str) -> None:  # urls_visited: each URL once, in first-visit order
+        if u and u not in res.urls_visited:
+            res.urls_visited.append(u)
+
+    def stamp_timings() -> None:
+        res.timings = {"stages": {s.stage: s.seconds for s in res.stages}, "steps": timing.snapshot()}
+
     def finish(stage: StageResult | None, verdict: Any = None, forced: tuple[str, str] | None = None) -> None:
         res.total_seconds = round(time.time() - t0, 2)
+        stamp_timings()
         res.widgets_dismissed = list(overlays.WIDGET_ACTIONS)
         res.banner_dismissed = [e for e in consent.EVENTS if e["dismissed"]]
         res.banner_not_dismissed = [e for e in consent.EVENTS if not e["dismissed"]]
@@ -90,10 +99,11 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
         res.stages.append(stage)
         for a in stage.detail.get("attempts", []):
             if a.get("url"):
-                res.urls_visited.append(a["url"])
+                visit(a["url"])
         if not stage.ok:
             finish(stage)
         else:
+            stamp_timings()
             ev.write_result(res)  # partial result.json after every stage: a hang later still leaves this behind
         return stage.ok
 
@@ -130,7 +140,7 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
 
     def stages(page: Page) -> None:
         hp = stage_homepage(page, url, ev)
-        res.urls_visited.append(hp.detail.get("final_url", url))
+        visit(hp.detail.get("final_url", url))
         if not step(hp):
             return
         cur["stage"] = "INVENTORY"
@@ -145,7 +155,7 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
         vdp = vehicle.find_vehicle(page, inv.detail["url"], ev)
         if vdp.ok:
             res.vehicle = vdp.detail["vehicle"]
-            res.urls_visited.append(res.vehicle["url"])
+            visit(res.vehicle["url"])
         if not step(vdp):
             return
         cur["stage"] = "FORM"

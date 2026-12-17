@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .models import RunResult
+from .timing import timed
 
 
 def domain_of(url: str) -> str:
@@ -39,7 +40,8 @@ class Evidence:
         self._n += 1
         name = f"{self._n:02d}_{stage.lower()}.png"
         try:
-            page.screenshot(path=str(self.dir / name), full_page=False, timeout=SCREENSHOT_TIMEOUT_MS)
+            with timed("screenshot"):
+                page.screenshot(path=str(self.dir / name), full_page=False, timeout=SCREENSHOT_TIMEOUT_MS)
             return name
         except Exception as e:  # screenshots must never kill a run
             self.log.info("screenshot failed: %s", e)

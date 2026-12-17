@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
 from playwright.sync_api import Page, sync_playwright
 
-from . import budget
+from . import budget, timing
+from .timing import timed, timed_fn
 from .overlays import clear_overlays
 
 # (kind, regex over page title + html). Detection only; we never try to solve these.
@@ -34,6 +36,9 @@ def normal_user_agent(browser_version: str) -> str:
             f"(KHTML, like Gecko) Chrome/{browser_version} Safari/537.36")
 
 
+ACTION_TIMEOUT_MS = 5000       # default for any action without an explicit timeout (was 15 s)
+NAVIGATION_TIMEOUT_MS = 15000  # default for goto/go_back/reload without an explicit timeout (unchanged)
+
 # Default browser preference: installed Chrome, then installed Edge, then Playwright's bundled
 # Chromium (None). Results depend on the browser: see BLOCKERS.md (Akamai) and README.
 DEFAULT_CHANNELS: list[str | None] = ["chrome", "msedge", None]
@@ -54,6 +59,7 @@ def open_page(headed: bool, channel: str | None, info: dict | None = None) -> It
     """Launch a browser and yield a page. `info` (if given) is filled with what was actually used."""
     with sync_playwright() as pw:
         browser, used, failed = None, None, []
+        t_launch = time.perf_counter()
         for ch in channel_order(channel):
             kwargs: dict[str, Any] = {"headless": not headed}
             if ch:
@@ -70,8 +76,10 @@ def open_page(headed: bool, channel: str | None, info: dict | None = None) -> It
             info.update(requested=channel or "default", used=used or "chromium (bundled)", version=browser.version,
                         headless=not headed, user_agent=ua, unavailable=failed)
         ctx = browser.new_context(viewport={"width": 1366, "height": 850}, locale="en-US", user_agent=ua)
-        ctx.set_default_timeout(15000)
+        ctx.set_default_timeout(ACTION_TIMEOUT_MS)                 # clicks/reads that normally take < 3 s never wait 15-30 s
+        ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)  # page loads keep their own, longer limit
         page = ctx.new_page()
+        timing.add("browser.launch", time.perf_counter() - t_launch)
         try:
             yield page
         finally:
@@ -79,6 +87,7 @@ def open_page(headed: bool, channel: str | None, info: dict | None = None) -> It
             browser.close()
 
 
+@timed_fn("detect_block")
 def detect_block(page: Page, status: int | None) -> str | None:
     """Return a block kind (e.g. 'CLOUDFLARE', 'HTTP_403') or None."""
     try:
@@ -109,17 +118,40 @@ _CONSENT_PRIORITY = [
     r"^(close|dismiss|not now|maybe later)$",
 ]
 
+_CONSENT_PRECHECK_JS = """(pats) => { const rxs = pats.map(p => new RegExp(p, 'i'));
+  const norm = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const names = e => { const out = [e.getAttribute('aria-label'), e.innerText, e.textContent, e.value, e.title];
+    for (const id of (e.getAttribute('aria-labelledby') || '').split(/\\s+/)) { const l = id && document.getElementById(id); if (l) out.push(l.textContent); }
+    for (const i of e.querySelectorAll('img[alt]')) out.push(i.alt);
+    return out.map(norm).filter(Boolean); };
+  const SEL = 'button, a, [role=button], [role=link], input[type=button], input[type=submit]';
+  const hit = e => { const r = e.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false;
+    return names(e).some(n => n.length < 120 && rxs.some(rx => rx.test(n))); };
+  const walk = root => { for (const e of root.querySelectorAll('*')) {   // open shadow roots too (get_by_role sees them)
+      if (e.matches(SEL) && hit(e)) return true;
+      if (e.shadowRoot && walk(e.shadowRoot)) return true; } return false; };
+  return walk(document); }"""
+
 _NAV_AWAY_JS = """(el) => { const a = el.closest('a[href]'); if (!a) return false;
   const h = a.getAttribute('href') || ''; if (h === '' || h.startsWith('#') || h.startsWith('javascript')) return false;
   return new URL(a.href, location.href).href.split('#')[0] !== location.href.split('#')[0]; }"""
 
 
+@timed_fn("nav.consent_buttons")
 def dismiss_consent(page: Page, log: Any) -> str | None:
     """Click the most privacy-preserving consent control found. Returns its label.
 
     Only controls that stay on the same URL are clicked (links to other pages are skipped), and if a
     click still changed the URL we go back.
+    One JS pass first: when no visible button/link has a name matching any pattern, the 12 accessibility-role queries
+    (up to ~2 s on heavy pages, on every navigation) are skipped. The pre-check is deliberately looser than the role
+    query (several name sources), so it can only skip work, never a control the role query would have found.
     """
+    try:
+        if not page.evaluate(_CONSENT_PRECHECK_JS, _CONSENT_PRIORITY):
+            return None
+    except Exception:
+        pass  # fall through to the full search
     for pat in _CONSENT_PRIORITY:
         rx = re.compile(pat, re.I)
         for role in ("button", "link"):
@@ -215,12 +247,43 @@ def _reveal_link(page: Page, url: str, log: Any) -> bool:
     return False
 
 
+NAV_START_S = 2.5   # a click that has not started a navigation by then only toggled something (a menu)
+NAV_COMMIT_MS = 12000  # a navigation that started must commit (response headers) within this
+
+
 def _click_nav(page: Page, loc: Any, timeout: int):
     """One click expected to navigate. Returns the Response (reloading for a status after a same-document
-    navigation), or raises on timeout (= the click did not navigate)."""
-    with page.expect_navigation(wait_until="domcontentloaded", timeout=min(timeout, 6000)) as nav:
-        loc.click(timeout=4000)
+    navigation), or raises (= the click did not navigate). Condition waits, no fixed 6 s window:
+      * the click must START a navigation (a main-frame navigation request, or a same-document URL change) within
+        NAV_START_S, else it only opened a menu and we say so at once;
+      * a navigation that started gets the full timeout to commit and reach DOMContentLoaded (a slow page used to
+        look like a failed click and was then loaded a second time with goto)."""
+    started: list[Any] = []
+
+    def on_request(req: Any) -> None:
+        try:
+            if req.is_navigation_request() and req.frame == page.main_frame:
+                started.append(req)
+        except Exception:
+            pass
+
+    start_url = page.url
+    page.on("request", on_request)
+    try:
+        with page.expect_navigation(wait_until="commit", timeout=min(timeout, NAV_COMMIT_MS)) as nav:
+            loc.click(timeout=4000)
+            t_end = time.time() + NAV_START_S
+            while not started and page.url == start_url and time.time() < t_end:
+                page.wait_for_timeout(100)
+            if not started and page.url == start_url:
+                raise TimeoutError(f"click started no navigation within {NAV_START_S:.1f}s")
+    finally:
+        page.remove_listener("request", on_request)
     resp = nav.value
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=timeout)
+    except Exception:
+        pass  # committed but slow: carry on with what is there (the settle and the page checks follow)
     if resp is None:  # same-document (SPA) navigation: no Response object, so reload for a status
         resp = page.goto(page.url, wait_until="domcontentloaded", timeout=timeout, referer=page.url)
     return resp
@@ -268,6 +331,39 @@ def _click_to(page: Page, url: str, log: Any, timeout: int, pick_child: Any = No
         return False
 
 
+SETTLE_MAX_S = 4.0     # never longer than the old wait (networkidle capped at 4 s; dealer sites never go network-idle)
+SETTLE_QUIET_S = 0.6   # after the load event: links/buttons/inputs unchanged this long = rendered
+SETTLE_QUIET_EARLY_S = 2.5  # before the load event (third-party tags delay it 5 s+): unchanged this long also counts.
+# Measured on dealer pages: links/buttons/inputs keep arriving 2-4 s after DOMContentLoaded (lead-form triggers are often
+# JS-rendered), so a short quiet window would cut that content off; iframes and body children change constantly
+# (tracking tags) and are deliberately NOT part of the signature.
+SETTLE_POLL_MS = 200
+_DOM_SIG_JS = """() => [document.readyState, document.querySelectorAll('a[href]').length,
+  document.querySelectorAll('button,[role=button],input[type=submit],input[type=button]').length,
+  document.querySelectorAll('input,select,textarea').length].join(':')"""
+
+
+def settle(page: Page, max_s: float = SETTLE_MAX_S) -> str:
+    """Condition wait after a navigation, in place of a fixed sleep: return once the page's interactive elements (links,
+    buttons, inputs, iframes) stop changing (SETTLE_QUIET_S after the load event, SETTLE_QUIET_EARLY_S before it), or at
+    max_s. Returns how it ended: 'quiet', 'quiet-early' or 'max'."""
+    t0 = time.time()
+    last, since = None, t0
+    while True:
+        try:
+            sig = page.evaluate(_DOM_SIG_JS)
+        except Exception:  # mid-navigation: keep waiting
+            sig = None
+        now = time.time()
+        if sig is None or sig != last:
+            last, since = sig, now
+        elif now - since >= (SETTLE_QUIET_S if sig.startswith("complete") else SETTLE_QUIET_EARLY_S):
+            return "quiet" if sig.startswith("complete") else "quiet-early"
+        if now - t0 >= max_s:
+            return "max"
+        page.wait_for_timeout(SETTLE_POLL_MS)
+
+
 def navigate_ex(page: Page, url: str, log: Any, timeout: int = 30000, via_click: bool = False, pick_child: Any = None):
     """goto/click + short settle + consent dismissal. Returns (response, method): 'click', 'click-menu'
     (opened a collapsed menu first), 'click-menu-child' (the link was a menu toggle; clicked a revealed
@@ -276,18 +372,19 @@ def navigate_ex(page: Page, url: str, log: Any, timeout: int = 30000, via_click:
     method = "goto"
     resp: Any = False
     if via_click:
-        got = _click_to(page, url, log, timeout, pick_child)
+        with timed("nav.click"):
+            got = _click_to(page, url, log, timeout, pick_child)
         if got is not False:
             resp, method = got
     if resp is False:
         ref = page.url if page.url.startswith("http") else None
-        resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout, referer=ref)
-    try:
-        page.wait_for_load_state("networkidle", timeout=4000)
-    except Exception:
-        pass
+        with timed("nav.goto"):
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout, referer=ref)
+    with timed("nav.settle"):
+        timing.add("nav.settle_ended." + settle(page), 0.0)  # counts how settles end: quiet / quiet-early / max
     dismiss_consent(page, log)
-    clear_overlays(page, log)
+    with timed("nav.overlays"):
+        clear_overlays(page, log)
     return resp, method
 
 

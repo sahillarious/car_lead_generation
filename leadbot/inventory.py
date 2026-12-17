@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 from playwright.sync_api import Page
 
 from . import budget
+from .timing import timed, timed_fn  # noqa: F401
 
 # (regex, weight, label) applied to the URL path+query.
 HREF_RULES: list[tuple[re.Pattern[str], float, str]] = [
@@ -110,6 +111,7 @@ _LINKS_JS = """() => [...document.querySelectorAll('a[href]')].map(a => {
 })"""
 
 
+@timed_fn("inventory.links")
 def candidates_from_page(page: Page, home_url: str) -> list[Candidate]:
     seen: dict[str, Candidate] = {}
     for item in page.evaluate(_LINKS_JS):
@@ -125,6 +127,7 @@ def candidates_from_page(page: Page, home_url: str) -> list[Candidate]:
     return sorted(seen.values(), key=lambda c: -c.score)
 
 
+@timed_fn("inventory.sitemap")
 def candidates_from_sitemap(page: Page, home_url: str, log) -> list[Candidate]:
     """Fallback 1: sitemap.xml (follows one level of sitemap index)."""
     root = f"{urlparse(home_url).scheme}://{urlparse(home_url).netloc}"
@@ -165,6 +168,7 @@ def pick_child_score(text: str, href: str) -> float:
     return score if score >= MIN_SCORE else 0.0
 
 
+@timed_fn("inventory.check")
 def _page_looks_ok(page: Page, resp, home_url: str) -> str | None:
     """Return a rejection reason, or None if the loaded page is a plausible inventory page."""
     from .browser import detect_block

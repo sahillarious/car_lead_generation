@@ -24,6 +24,7 @@ from typing import Any
 from playwright.sync_api import Locator, Page
 
 from .overlays import _anchor
+from .timing import timed, timed_fn  # noqa: F401
 
 EVENTS: list[dict[str, Any]] = []   # every banner met this run (the pipeline copies them into result.json)
 _t0 = time.time()
@@ -126,6 +127,26 @@ def _click_banner_control(page: Page, n: int) -> None:
     page.locator(f'[data-leadbot-consent="{n}"]').first.click(timeout=2500)
 
 
+BANNER_GONE_MAX_S = 2.0
+BANNER_GONE_POLL_MS = 150
+
+
+def _wait_banner_gone(page: Page, h: Any, mode: str) -> None:
+    """Condition wait after the banner click (was a fixed 500 ms): poll the same structural check until no banner covers
+    the target any more (a fade-out animation still covers it for a moment), at most BANNER_GONE_MAX_S."""
+    deadline = time.time() + BANNER_GONE_MAX_S
+    while True:
+        page.wait_for_timeout(BANNER_GONE_POLL_MS)
+        try:
+            if not page.main_frame.evaluate(_BANNER_JS, [_anchor(page, h), mode]).get("found"):
+                return
+        except Exception:  # navigated / detached: nothing left to wait for here
+            return
+        if time.time() >= deadline:
+            return
+
+
+@timed_fn("consent.banner")
 def dismiss_banner(page: Page, target: Locator, log: Any, when: str, mode: str = "covering") -> dict[str, Any]:
     """Look for a consent banner that covers `target` (mode 'covering') or overlaps the form box around it (mode 'overlap')
     and click its most privacy-preserving control. Returns {found, dismissed, ...}; every banner met is logged in EVENTS."""
@@ -155,7 +176,7 @@ def dismiss_banner(page: Page, target: Locator, log: Any, when: str, mode: str =
     before = page.url
     try:
         _click_banner_control(page, ctl["n"])
-        page.wait_for_timeout(500)
+        _wait_banner_gone(page, h, mode)
     except Exception as e:
         ev["error"] = f"click failed: {type(e).__name__}"
         log.info("consent-banner: click on %r failed: %s", _label(ctl), type(e).__name__)

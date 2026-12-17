@@ -14,6 +14,7 @@ from . import budget, consent
 from .dealer import extract_zip
 from .models import StageResult
 from .overlays import ensure_clickable
+from .timing import timed, timed_fn  # noqa: F401
 
 LEAD = {"first_name": "Test", "last_name": "Lead", "full_name": "Test Lead",
         "phone": "847-654-3210", "email": "test@gmail.com"}
@@ -186,6 +187,7 @@ _BUTTONS_JS = "(neverSrc) => {" + _COMMON_JS + r"""
 }"""
 
 
+@timed_fn("form.scan")
 def scan_frames(page: Page, require_contact: bool = True) -> list[dict]:
     """All field groups across the page and its iframes, scored; best first."""
     found: list[dict] = []
@@ -227,6 +229,7 @@ def _new_form(cands: list[dict], pre_keys: set) -> dict | None:
     return new[0] if new else None
 
 
+@timed_fn("form.trigger_click")
 def _click_trigger(page: Page, loc: Any, log: Any) -> str | None:
     """Click; on failure re-run the overlay handler (dismisses floating widgets) and retry once.
     Returns None on success, else the error class name."""
@@ -244,6 +247,35 @@ def _click_trigger(page: Page, loc: Any, log: Any) -> str | None:
     return first
 
 
+TRIGGER_WAIT_S = 2.5       # after a trigger click: how long a new form may take to appear (was one scan after a fixed 2 s)
+TRIGGER_WAIT_ERR_S = 1.0   # after a click that errored (was one scan after a fixed 1 s)
+TRIGGER_MIN_S = 2.0        # a NEW form is used no sooner than this after the click: its scripts (input masks) need the time.
+                           # Measured: Courtesy's phone mask scrambled the number ("(476) 543-2108") when filled 0.5 s after
+                           # its modal opened; with 2 s it reads back correctly.
+TRIGGER_POLL_MS = 250
+
+
+def _wait_new_form(page: Page, pre_keys: set, seconds: float) -> dict | None:
+    """Condition wait after a trigger click: scan every TRIGGER_POLL_MS; return the new form once the SAME form is found on
+    two scans in a row (not half-built while animating in or re-rendering) and TRIGGER_MIN_S has passed (its scripts are
+    ready). Last scan at the deadline. None if no new form appeared. Compared with the old fixed 2 s + one scan, this also
+    finds a form that takes 2-2.5 s to appear."""
+    t0 = time.time()
+    deadline = t0 + max(seconds, 0.0)
+    min_until = t0 + min(TRIGGER_MIN_S, seconds)
+    prev = None
+    while True:
+        budget.check("form")
+        c = _new_form(scan_frames(page), pre_keys)
+        if c is not None and prev is not None and _gkey(c) == _gkey(prev) and time.time() >= min_until:
+            return c
+        if time.time() >= deadline:
+            return c
+        prev = c
+        page.wait_for_timeout(TRIGGER_POLL_MS)
+
+
+@timed_fn("form.late_poll")
 def _poll_scan(page: Page, seconds: float) -> list[dict]:
     """Scan now and every 500 ms for up to `seconds` (timer-driven popups appear late)."""
     deadline = time.time() + seconds
@@ -310,9 +342,9 @@ def find_form(page: Page, log: Any, late_wait_s: float = LATE_WAIT_S) -> dict:
         err = _click_trigger(page, loc, log)
         if err:
             rec["click_error"] = err
-        page.wait_for_timeout(1000 if err else 2000)
+        with timed("form.trigger_wait"):
+            c = _wait_new_form(page, pre_keys, TRIGGER_WAIT_ERR_S if err else TRIGGER_WAIT_S)  # re-scan after every click, errored or not
         log.info("form: clicked trigger %r%s", t["text"], f" (error {err})" if err else "")
-        c = _new_form(scan_frames(page), pre_keys)  # re-scan after every click, errored or not
         if c:
             rec["form_found"] = True
             return out(c, "fallback-button" if fallback else "trigger", t["text"], n_pop)
@@ -332,6 +364,7 @@ def _desc(f: dict) -> str:
     return f["label"] or f["placeholder"] or f["name"] or f["id"] or f["aria"] or f["type"]
 
 
+@timed_fn("form.fill")
 def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
     fr: Frame = form["frame"]
     filled, skipped, required_skipped = [], [], []

@@ -47,6 +47,7 @@ class RunResult:
     browser: dict[str, Any] = field(default_factory=dict)  # which browser build produced this result
     started_at: str = ""
     total_seconds: float = 0.0
+    timings: dict[str, Any] = field(default_factory=dict)  # {"stages": {stage: s}, "steps": {sub-step: {"s", "n"}}}
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

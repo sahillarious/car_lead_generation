@@ -1,22 +1,27 @@
-"""Run leadbot over a text file of URLs, sequentially (never parallel). Writes CSV + markdown summary.
+"""Run leadbot over a text file of URLs. Writes CSV + markdown summary.
 
-Usage: python run_batch.py urls.txt [--out runs] [--live] [--headed] [--browser-channel chrome]
+Dry runs go in parallel (`--workers`, default 3), each site in its own process and browser. LIVE runs are always
+strictly sequential (one site at a time, --workers is ignored) and need --max-live.
+
+Usage: python run_batch.py urls.txt [--out runs] [--workers 3] [--live --max-live N] [--headed] [--browser-channel chrome]
 """
 from __future__ import annotations
 
 import argparse
 import csv
-from datetime import datetime
-from pathlib import Path
-
 import json
 import re
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 COLS = ["site", "browser", "platform", "stage_reached", "status", "reason", "vehicle", "vehicle_heuristics",
         "form_mode", "form_origin", "filled", "skipped", "seconds", "evidence"]
+DEFAULT_WORKERS = 3
 
 
 def run(url, live, headed, channel, out: Path, allow_resubmit, ledger_path: Path, budget_s: float = 120.0):
@@ -59,6 +64,18 @@ def summarize(res, d: Path) -> dict:
     }
 
 
+def one_site(u: str, a: argparse.Namespace) -> tuple[dict, bool]:
+    """-> (summary row, whether a submit click happened). Never raises for a site failure: one site must never stop
+    the batch."""
+    try:
+        res, d = run(u, a.live, a.headed, a.browser_channel, Path(a.out), a.allow_resubmit, Path(a.ledger), a.budget)
+        return summarize(res, d), any(st.stage == "SUBMIT" for st in res.stages)
+    except SystemExit as e:  # ledger refusal: record it, keep going
+        return {c: "" for c in COLS} | {"site": u, "status": "REFUSED", "reason": str(e)[:150]}, False
+    except Exception as e:
+        return {c: "" for c in COLS} | {"site": u, "status": "ERROR", "reason": f"{type(e).__name__}: {e}"[:150]}, False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("urls_file")
@@ -69,25 +86,37 @@ def main() -> int:
     ap.add_argument("--max-live", type=int, default=None,
                     help="REQUIRED with --live: stop the batch after this many live submit attempts (a click happened)")
     ap.add_argument("--budget", type=float, default=120.0, help="per-site time budget in seconds (default 120)")
+    ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                    help=f"dry runs only: sites run in parallel, each in its own process (default {DEFAULT_WORKERS}); "
+                         "live runs are always one at a time")
     ap.add_argument("--allow-resubmit", action="store_true")
     ap.add_argument("--ledger", default="submitted.json")
     a = ap.parse_args()
     if a.live and (a.max_live is None or a.max_live < 1):
         ap.error("--live in a batch needs --max-live N (N >= 1): one command must never submit to every site by accident")
     urls = [u.strip() for u in Path(a.urls_file).read_text().splitlines() if u.strip() and not u.startswith("#")]
-    rows, live_attempts = [], 0
-    for u in urls:
-        if a.live and live_attempts >= a.max_live:
-            rows.append({c: "" for c in COLS} | {"site": u, "status": "SKIPPED_MAX_LIVE", "reason": f"--max-live {a.max_live} reached"})
-            continue
-        try:
-            res, d = run(u, a.live, a.headed, a.browser_channel, Path(a.out), a.allow_resubmit, Path(a.ledger), a.budget)
-            rows.append(summarize(res, d))
-            live_attempts += any(st.stage == "SUBMIT" for st in res.stages)  # a click happened
-        except SystemExit as e:  # ledger refusal: record it, keep going
-            rows.append({c: "" for c in COLS} | {"site": u, "status": "REFUSED", "reason": str(e)[:150]})
-        except Exception as e:  # one site must never stop the batch
-            rows.append({c: "" for c in COLS} | {"site": u, "status": "ERROR", "reason": f"{type(e).__name__}: {e}"[:150]})
+    t0 = time.time()
+    rows: list[dict] = []
+    if a.live:  # strictly sequential: never two live submissions in flight
+        live_attempts = 0
+        for u in urls:
+            if live_attempts >= a.max_live:
+                rows.append({c: "" for c in COLS} | {"site": u, "status": "SKIPPED_MAX_LIVE", "reason": f"--max-live {a.max_live} reached"})
+                continue
+            row, clicked = one_site(u, a)
+            rows.append(row)
+            live_attempts += clicked
+    else:
+        workers = max(1, min(a.workers, len(urls) or 1))
+        slots: list[dict | None] = [None] * len(urls)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(one_site, u, a): i for i, u in enumerate(urls)}
+            for n, f in enumerate(as_completed(futs), 1):
+                i = futs[f]
+                slots[i] = f.result()[0]
+                print(f"[{n}/{len(urls)}] {slots[i]['status']} {slots[i].get('seconds', '')}s {urls[i]}", flush=True)
+        rows = [r for r in slots if r is not None]
+    wall = round(time.time() - t0, 1)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = Path(a.out)
     base.mkdir(exist_ok=True)
@@ -97,6 +126,8 @@ def main() -> int:
         w.writerows(rows)
     md = ["| " + " | ".join(COLS) + " |", "|" + "---|" * len(COLS)]
     md += ["| " + " | ".join(str(r.get(c, "")).replace("|", "/") for c in COLS) + " |" for r in rows]
+    mode = "live, sequential" if a.live else f"dry, {max(1, min(a.workers, len(urls) or 1))} worker(s)"
+    md += ["", f"{len(rows)} site(s), {mode}, wall clock {wall}s"]
     (base / f"summary_{stamp}.md").write_text("\n".join(md), encoding="utf-8")
     print("\n".join(md))
     return 0

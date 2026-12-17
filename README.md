@@ -53,7 +53,21 @@ provably created none (`BLOCKED`, or `FAILED_SUBMIT` from validation errors) do 
 - **Evidence as it arrives**: each lead-related network event is appended to `network_events.jsonl` (field names only),
   a screenshot is taken ~2 s after the click (`*_post_click_2s.png`), and `result.json` is rewritten after every stage
   (`status: IN_PROGRESS` until the run ends), so a hang still leaves evidence.
-- `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch.
+- `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch. Dry runs go in
+  parallel (`--workers`, default 3); `--live` batches are always strictly one site at a time, whatever `--workers` says.
+
+Speed:
+- `result.json` has `timings`: seconds per stage, and per sub-step (`nav.goto`, `nav.click`, `nav.settle`,
+  `nav.consent_buttons`, `vdp.scroll`, `form.trigger_wait`, `form.fill`, `screenshot`, ...) with call counts, so a slow
+  site shows where its time went. `urls_visited` lists each URL once.
+- Actions without an explicit timeout give up after 5 s (navigations keep 15-30 s).
+- Condition waits instead of fixed sleeps: after a navigation, wait until links/buttons/inputs stop changing (at most the
+  old 4 s; dealer pages keep adding lead-form triggers 2-4 s after load, so the quiet window is deliberately not short);
+  a click that has not started a navigation within 2.5 s only opened a menu (was a fixed 6 s), while a slow page that did
+  start loading gets its full timeout instead of being loaded twice; after a trigger click, poll for the new form (used
+  no sooner than 2 s, which input masks need); after a consent-banner click, wait until the banner no longer covers the
+  target; the results-page scroll waits for the link count to settle; the consent-button search skips its 12 role
+  queries when one JS pass finds no matching control.
 
 Verdict rule (a tightening): `CONFIRMED` needs 2+ signals **and at least one that is not just page UI**: a lead-carrying POST
 (our email or phone in it) with 2xx or a 301/302/303, or a thank-you URL. Thank-you text + form gone with no lead POST is
