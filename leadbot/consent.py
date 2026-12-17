@@ -68,6 +68,18 @@ _BANNER_JS = """([el, mode]) => {
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0.1; };
   const WORDS = /cookie|privacy|consent|tracking|gdpr|ccpa/i;
+  // A container is a lead form only if it holds a VISIBLE email / tel input, a VISIBLE textarea, or a VISIBLE text input whose
+  // name / label / placeholder reads like a name, email or phone field. Selects (e.g. a language picker), checkboxes, links and
+  // buttons never disqualify a banner.
+  const NON_TEXT = ['checkbox', 'radio', 'button', 'submit', 'hidden', 'image', 'reset', 'file', 'range', 'color'];
+  const isLeadForm = n => [...n.querySelectorAll('input, textarea')].some(i => {
+    if (!vis(i)) return false;
+    const t = (i.type || 'text').toLowerCase();
+    if (i.tagName === 'TEXTAREA' || t === 'email' || t === 'tel') return true;
+    if (NON_TEXT.includes(t)) return false;
+    const label = [i.name, i.id, i.placeholder, i.getAttribute('aria-label'), i.labels ? [...i.labels].map(l => l.innerText).join(' ') : ''].join(' ');
+    return /name|e-?mail|phone|mobile|\\btel\\b/i.test(label);
+  });
   document.querySelectorAll('[data-leadbot-consent]').forEach(e => e.removeAttribute('data-leadbot-consent'));
   if (mode === 'covering') el.scrollIntoView({block: 'center', inline: 'center'});
   const found = [];
@@ -77,7 +89,7 @@ _BANNER_JS = """([el, mode]) => {
     const b = n.getBoundingClientRect();
     if (b.width < 0.6 * vw || b.height < 25) continue;                       // spans most of the viewport width
     if (n.contains(el) || el.contains(n)) continue;                           // never the target's own container
-    if (n.querySelector('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=hidden]), select, textarea')) continue;  // not a lead form
+    if (isLeadForm(n)) continue;                                              // a lead form, not a banner
     if (!WORDS.test(n.innerText || '')) continue;                            // cookie / privacy / consent / tracking wording
     const ctl = [...n.querySelectorAll('button, [role=button], a, input[type=button], input[type=submit]')].filter(vis);
     if (!ctl.length) continue;

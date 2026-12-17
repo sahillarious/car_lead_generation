@@ -13,6 +13,7 @@ from leadbot.consent import pick_control
 from test_live import HOME_HTML, INV_HTML, VIN
 
 HOME = "http://dealer.test/"
+SELECT = '<label>Language: <select name="ca-localization-tag" id="ca-localization-select-banner-primary"><option>English</option><option>Espa\u00f1ol</option></select></label> <a href="#privacy" data-k="policy">Privacy Policy</a> '
 BTN = {"deny": '<button data-k="deny">Deny marketing cookies</button>', "allow": '<button data-k="allow">Allow all cookies</button>',
        "custom": '<button data-k="custom">Customize cookie settings</button>', "accept": '<button data-k="accept">Accept all</button>',
        "close": '<button data-k="close" aria-label="Close">&times;</button>'}
@@ -20,6 +21,9 @@ BTN = {"deny": '<button data-k="deny">Deny marketing cookies</button>', "allow":
 
 def vdp(st):
     buttons = "".join(BTN[b] for b in st["buttons"])
+    extra = SELECT if st.get("select") else ""
+    footer = ('<footer id="lf" style="border-top:1px solid #999">We use cookies and tracking. <input type="email" name="newsletterEmail" placeholder="Email"></footer>'
+              if st.get("form_panel") else "")
     return f"""<html><title>2026 Chevrolet Trax</title><body><h1>2026 Chevrolet Trax Activ</h1><p>$24,990</p><p>VIN {VIN}</p>
 <button id="open">Check Availability</button>
 <div id="m" style="display:none;position:fixed;inset:40px;background:#fff;z-index:50"><form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
@@ -27,7 +31,7 @@ def vdp(st):
  <input style="display:block;height:30px;margin:4px" type="email" name="email"><input style="display:block;height:30px;margin:4px" type="tel" name="phone">
  <button type="submit">Check Availability</button></form><div id="msg"></div></div>
 <div id="cb" style="display:none;position:fixed;left:0;right:0;bottom:0;background:#fff;z-index:9999;padding:8px;border-top:2px solid #000">
- <p>Your Privacy &amp; Cookies. We use cookies and tracking technologies to improve your experience.</p>{buttons}</div>
+ <p>Your Privacy &amp; Cookies. We use cookies and tracking technologies to improve your experience.</p>{extra}{buttons}{footer}</div>
 <script>
 const S = {{when: '{st["when"]}', denyCloses: {str(st["deny_closes"]).lower()}, noReopen: {str(st["no_reopen"]).lower()}}};
 const m = document.getElementById('m'), cb = document.getElementById('cb'), f = document.getElementById('f'), msg = document.getElementById('msg');
@@ -45,7 +49,7 @@ f.onsubmit = async e => {{ e.preventDefault();
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    st = {"buttons": ["custom", "deny", "allow"], "when": "late", "deny_closes": False, "no_reopen": False,
+    st = {"select": False, "form_panel": False, "buttons": ["custom", "deny", "allow"], "when": "late", "deny_closes": False, "no_reopen": False,
           "clicks": [], "posts": 0, "ledger": tmp_path / "submitted.json"}
 
     def handler(route):
@@ -94,6 +98,24 @@ def test_late_sticky_banner_over_the_button_deny_is_clicked_not_customize_or_all
     assert b[0]["when"] == "submit" and b[0]["appeared"] == "after_form_open" and "cb" in b[0]["container"] and "fixed" in b[0]["container"]
     assert b[0]["seen"] == ["Customize cookie settings", "Deny marketing cookies", "Allow all cookies"] and b[0]["form_restored"] == "intact"
     assert isinstance(b[0]["at_s"], float) and r["banner_not_dismissed"] == []
+
+
+def test_banner_with_a_language_select_and_privacy_link_like_the_real_one_deny_is_clicked(site):
+    """Mirrors the structure that defeated the first Naperville attempt: fixed, full width, cookie wording, a language <select>,
+    a Privacy Policy link, and Customize / Deny / Allow all buttons."""
+    site["select"] = True
+    site["buttons"] = ["custom", "allow", "deny"]
+    res, r, _ = go(site)
+    b = r["banner_dismissed"]
+    assert site["clicks"] == ["deny"] and res.status == "CONFIRMED" and b[0]["control"] == "Deny marketing cookies"
+    assert "Privacy Policy" in b[0]["seen"] and "policy" not in site["clicks"]          # the link was seen, never clicked
+
+
+def test_fixed_lead_form_panel_with_cookie_wording_and_an_email_input_is_not_a_banner(site):
+    site["form_panel"] = True       # cookie words + Deny button + a visible email input inside the fixed container
+    res, r, _ = go(site)
+    assert site["clicks"] == [] and r["banner_dismissed"] == [] and r["banner_not_dismissed"] == []   # not recognised: nothing clicked, nothing logged
+    assert res.status == "FAILED_SUBMIT" and res.reason == "SUBMIT_NOT_CLICKABLE" and site["posts"] == 0
 
 
 def test_banner_present_when_the_form_opens_is_dismissed_before_filling(site):
