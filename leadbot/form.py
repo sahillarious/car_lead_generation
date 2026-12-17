@@ -385,10 +385,39 @@ COMMS_WORDING = re.compile(r"\b(sms|text messages?|texts?|marketing|promotion\w*
                            r"autodial\w*|mobile|contacted)\b", re.I)
 
 
+# Evaluated on ONE checkbox right before the tick decision (after the text fields are filled): sites add required markers by
+# script after the form opens, and the browser's validity state only reflects them once they exist. Markers, in the words
+# recorded in required_by: required-attribute, aria-required, invalid-state (:invalid / validity.valueMissing),
+# asterisk-or-required-text (label, legend, or a small marker element next to the box), validation-error (visible message).
+_RECHECK_JS = r"""(el) => {
+  const how = [];
+  if (el.required) how.push('required-attribute');
+  if (el.getAttribute('aria-required') === 'true') how.push('aria-required');
+  try { if (!el.checked && (el.matches(':invalid') || (el.validity && el.validity.valueMissing))) how.push('invalid-state'); } catch (e) {}
+  const lab = [...(el.labels || [])].map(l => l.innerText).join(' ') || (el.closest('label') ? el.closest('label').innerText : '');
+  const fs = el.closest('fieldset'); const lg = fs && fs.querySelector('legend') ? fs.querySelector('legend').innerText : '';
+  const MARK = /\*|\(required\)|\brequired\b/i;
+  let mark = MARK.test(lab) || MARK.test(lg) || MARK.test(el.getAttribute('aria-label') || '');
+  for (let n = el.parentElement, up = 0; n && up < 3 && !mark; up++, n = n.parentElement) {   // a small marker element next to the box
+    if ((n.innerText || '').length > 400) break;
+    for (const c of n.querySelectorAll('*')) {
+      if (c.children.length) continue;
+      const t = (c.textContent || '').trim();
+      if (t && t.length <= 12 && MARK.test(t)) { mark = true; break; }
+    }
+  }
+  if (mark) how.push('asterisk-or-required-text');
+  return how;
+}"""
+
+
 def judge_checkbox(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """-> (decision, record). decision: 'tick' | 'required-not-consent' | 'not-strictly-required'. The record says what the
     box said and how it was judged required (evidence for result.json / form_info)."""
     required_by = list(f.get("reqHow") or [])
+    for h in f.get("reqHowLate") or []:
+        if h not in required_by:
+            required_by.append(h)
     if f.get("errText"):
         required_by.append(f"validation-error: {f['errText']}")
     label = f.get("labelFull") or f.get("label") or ""
@@ -419,6 +448,7 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
     # other required box is reported as required-but-unfillable. Hidden/off-screen boxes are never touched. Radios: never.
     radios: dict[str, list[dict]] = {}
     to_tick: list[tuple[dict, dict]] = []
+    cands: list[dict] = []
     for f in fields:
         if f["honeypot"] or f["role"] not in ("checkbox", "radio"):
             continue
@@ -429,13 +459,7 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
         if f["checked"]:
             continue
         if f["state"] == "ok":
-            decision, rec = judge_checkbox(f)
-            if decision == "tick":
-                to_tick.append((f, rec))
-            elif decision == "required-not-consent":
-                required_skipped.append({**base, "reason": "required-checkbox-not-consent-wording", "required_by": rec["required_by"]})
-            elif f["required"]:  # looks required (asterisk/class) but not by the strict rule: not ticked, still blocks
-                required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
+            cands.append(f)  # decided below, AFTER the text fields are filled (required markers may be added by script)
         elif f["reqAttr"]:
             required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
     for name, grp in radios.items():
@@ -454,7 +478,7 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
                 required_skipped.append({**info, "reason": reason})
 
         if role in ("checkbox", "radio"):
-            if f["state"] == "ok" and not f["honeypot"] and not any(t is f for t, _ in to_tick):
+            if f["state"] == "ok" and not f["honeypot"] and role == "radio":
                 skipped.append({**info, "reason": f"not-filled-{role}", "required": f["required"]})
             continue
         if f["state"] != "ok":
@@ -507,8 +531,29 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
         log.info("form: %s -> %r readback=%r ok=%s", role, value, back, ok)
         if not ok:
             required_skipped.append({**info, "reason": "readback-mismatch"})
+    for f in cands:  # re-check required markers NOW, with the text fields filled, then judge
+        base = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"]}
+        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
+        try:
+            f["reqHowLate"] = loc.evaluate(_RECHECK_JS, timeout=2000)
+            f["errText"] = f.get("errText") or loc.evaluate(
+                "el => { const n = el.closest('fieldset, li') || (el.parentElement && el.parentElement.parentElement); "
+                "const e = n && [...n.querySelectorAll('[role=alert], [aria-live], [class*=error], [class*=invalid], [class*=validation]')]"
+                ".find(c => c.offsetParent && /required|must|please|invalid/i.test(c.innerText || '')); return e ? e.innerText.trim().slice(0, 120) : ''; }",
+                timeout=2000)
+        except Exception:
+            f["reqHowLate"] = []
+        decision, rec = judge_checkbox(f)
+        if decision == "tick":
+            to_tick.append((f, rec))
+            continue
+        skipped.append({**base, "idx": f["idx"], "reason": "not-filled-checkbox", "required": f["required"]})
+        if decision == "required-not-consent":
+            required_skipped.append({**base, "reason": "required-checkbox-not-consent-wording", "required_by": rec["required_by"]})
+        elif f["required"]:  # looks required (class) but no marker above: not ticked, still blocks
+            required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
     ticked = []
-    for f, rec in to_tick:  # after the text fields, as a person would
+    for f, rec in to_tick:  # as a person would: after the text fields
         info = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"], "idx": f["idx"]}
         rec.update(name=info["name"], idx=f["idx"], checked=False)
         loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')

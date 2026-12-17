@@ -130,7 +130,7 @@ def test_required_consent_checkbox_is_ticked_and_recorded(page):
     # was 'reported, never ticked'; since Part B a REQUIRED box with consent wording is ticked (see test_generic_fixes.py)
     res = run_fill(page, '<label><input type="checkbox" name="consent" required> I agree to be contacted *</label>')
     assert res["required_skipped"] == [] and page.locator("[name=consent]").is_checked()
-    assert res["consent_ticked"][0]["required_by"] == ["required-attribute"] and res["consent_ticked"][0]["also_mentions"] == ["contacted"]
+    assert res["consent_ticked"][0]["required_by"][0] == "required-attribute" and res["consent_ticked"][0]["also_mentions"] == ["contacted"]
 
 
 def test_required_checkbox_without_consent_wording_is_reported_not_ticked(page):

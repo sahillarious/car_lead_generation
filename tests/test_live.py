@@ -124,7 +124,7 @@ def test_required_consent_box_is_ticked_recorded_and_the_form_submits(mock):
     r = result_json(d)
     ticked = r["form_info"]["consent_ticked"]
     assert [t["name"] for t in ticked] == ["terms"] and ticked[0]["checked"] is True
-    assert ticked[0]["required_by"] == ["required-attribute"] and ticked[0]["wording"] == "agree"
+    assert ticked[0]["required_by"][:2] == ["required-attribute", "invalid-state"] and ticked[0]["wording"] == "agree"
     assert "I agree to the Terms and Privacy Policy" in ticked[0]["label"]
     fill = next(s for s in r["stages"] if s["stage"] == "FORM")["detail"]
     assert fill["consent_ticked"] == ticked
