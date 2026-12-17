@@ -199,10 +199,13 @@ def sanitize_snippet(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()[:SNIPPET_CHARS]
 
 
+_ID_KEY_RX = re.compile(r"^(id|guid|uuid)$|(lead|submission|request|confirmation|internal|record|ticket|contact|inquiry|enquiry)_?(id|guid|uuid|number)$")
+
+
 def analyze_body(text: str, content_type: str) -> tuple[bool | None, bool]:
     """-> (body_ok, explicit_reject). body_ok is EVIDENCE: True/False on obvious markers, else None.
     explicit_reject is the one narrow rule that has always stopped http_post_ok from counting: a JSON object that says
-    success:false / error / status error|fail."""
+    success:false / error / status error|fail. Evidence-only True: an explicit success flag, or an ID-like field with a value."""
     if "json" in content_type or text.lstrip().startswith("{"):
         try:
             data = json.loads(text)
@@ -217,6 +220,8 @@ def analyze_body(text: str, content_type: str) -> tuple[bool | None, bool]:
                 return False, False
             if d.get("success") is True or d.get("issuccess") is True or str(d.get("status", "")).lower() in ("ok", "success", "saved", "submitted"):
                 return True, False
+            if any(_ID_KEY_RX.search(k) and v not in (None, "", 0, False, [], {}) and not isinstance(v, (dict, list)) for k, v in d.items()):
+                return True, False  # an ID-like field (leadId, id, ...) came back: the site created a record (evidence only)
             return None, False
     t = sanitize_snippet(text) if "<" in text else text
     if _FAIL_RX.search(t[:2000]):

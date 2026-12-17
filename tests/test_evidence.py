@@ -43,7 +43,13 @@ def test_no_thanks_text_no_thanks_evidence():
     ('{"error": "bad"}', "application/json", False, True),
     ('{"errors": ["x"]}', "application/json", False, False),      # failure evidence, but not the narrow rule
     ('{"status": "saved"}', "application/json", True, False),
-    ('{"id": 7}', "application/json", None, False),
+    ('{"id": 7}', "application/json", True, False),                    # an ID-like field came back: evidence of a created record
+    ('{"leadId":59174743,"internalId":"210ab7a1","leadSource":"Website"}', "application/json; charset=utf-8", True, False),  # the real Naperville body
+    ('{"leadId": 5, "error": "duplicate"}', "application/json", False, True),   # an error marker beats an id
+    ('{"leadId": 0}', "application/json", None, False),
+    ('{"leadId": null, "message": "x"}', "application/json", None, False),
+    ('{"data": {"id": 7}}', "application/json", None, False),         # only top-level fields count
+    ('{"message": "queued"}', "application/json", None, False),
     ("<html><body>Error: lead not saved</body></html>", "text/html", False, False),
     ("<html><body>Thank you, received</body></html>", "text/html", True, False),
     ("", "text/plain", None, False),
@@ -116,3 +122,10 @@ def test_huge_response_body_is_skipped_not_read_and_the_run_finishes(dealer, tmp
     assert r["status"] == "SUBMITTED_UNCONFIRMED" and "http_post_ok" in r["signals"]   # one signal only: honest, unconfirmed
     assert r["verdict"]["negatives"].get("stalled_in") is None                            # no watchdog needed
     assert MAX_BODY_BYTES < 50_000_000
+
+
+def test_body_ok_true_never_adds_a_signal_or_changes_the_verdict():
+    o = dict(new_lines=[], form_after=True)
+    quiet = evaluate(Observation(calls=[lead_call(body_ok=None)], **o))
+    ided = evaluate(Observation(calls=[lead_call(body_ok=True)], **o))
+    assert quiet.status == ided.status == "SUBMITTED_UNCONFIRMED" and quiet.signals == ided.signals == ["http_post_ok"]
