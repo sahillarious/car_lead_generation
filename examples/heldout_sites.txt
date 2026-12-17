@@ -1,0 +1,12 @@
+# Held-out sites: never used to tune the tool. Dry runs only until a live run is approved site by site.
+# Shakopee Chevrolet (Shakopee, MN)
+https://www.shakopeechevrolet.com/
+# Richfield Bloomington Honda (Richfield, MN)
+https://www.richfieldbloomingtonhonda.com/
+# Rudy Luther Toyota (Golden Valley, MN)
+https://www.rudyluthertoyota.com/
+https://www.hennessyauto.com/
+https://www.sportcitytoyota.com/
+https://www.fairoaksford.com/
+https://www.sandsglendale.com/
+https://www.almcars.com/
