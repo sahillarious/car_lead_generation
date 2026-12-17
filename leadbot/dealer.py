@@ -12,6 +12,12 @@ _STATES = ("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI
 _ZIP_RX = re.compile(r"\b(?:%s)\b\.?,?\s+(\d{5})(?:-\d{4})?\b" % "|".join(_STATES))
 
 
+def single_platform(fingerprints: list[str]) -> str:
+    """One value: the fingerprint's name when exactly one matched, else "unknown" (zero or several is not a platform)."""
+    real = [f for f in fingerprints if f != "unknown"]
+    return real[0] if len(real) == 1 else "unknown"
+
+
 def zip_from_jsonld(blobs: list[str]) -> str | None:
     """First 5-digit postalCode found on a PostalAddress (or any 'address' object) in JSON-LD."""
     def walk(o: Any) -> str | None:

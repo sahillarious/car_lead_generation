@@ -101,7 +101,7 @@ def timeout_verdict(st: LiveState, label: str) -> Verdict:
     obs = Observation(**{**obs.__dict__, "calls": st.recorder.calls() if st.recorder else obs.calls})
     v = evaluate(obs)
     neg = {**v.negatives, "stalled_in": label, "last_poll_decision": f"{v.status}: {v.reason}"}
-    v.evidence["all_signals"] = all_signals_evidence(v.signals, [obs])
+    v.evidence["all_signals"] = all_signals_evidence(v.signals, {}, obs)
     if v.status in (CONFIRMED, BLOCKED):
         return Verdict(v.status, v.reason + f" (verification stalled in {label})", v.signals, neg, v.evidence)
     return Verdict(SUBMITTED_UNCONFIRMED, "VERIFY_TIMEOUT", v.signals, neg, v.evidence)

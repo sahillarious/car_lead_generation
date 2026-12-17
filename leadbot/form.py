@@ -513,6 +513,11 @@ def form_kind(info: dict, vehicle: dict | None, frame_url: str = "") -> dict:
             "tie_evidence": evidence}
 
 
+def clean_heading(h: str) -> str:
+    """Strip a trailing close-button label that innerText glues onto a modal heading ("Unlock Price close" -> "Unlock Price")."""
+    return re.sub(r"\s*[\s\u00d7\u2715\u2716]\s*(close|x)?$", "", re.sub(r"\s+(close|dismiss|x|\u00d7)$", "", (h or "").strip(), flags=re.I), flags=re.I).strip()
+
+
 def describe_form(form: dict, vehicle: dict | None) -> dict:
     """Label/heading of the filled form, the vehicle title near it, and whether it is tied to the vehicle."""
     fr: Frame = form["frame"]
@@ -522,7 +527,7 @@ def describe_form(form: dict, vehicle: dict | None) -> dict:
         info = fr.evaluate(_DESCRIBE_JS, first["idx"]) or {}
     except Exception:
         pass
-    return {"form_heading": info.get("heading", ""), "vehicle_title_near_form": info.get("near", ""),
+    return {"form_heading": clean_heading(info.get("heading", "")), "vehicle_title_near_form": info.get("near", ""),
             "page_vehicle_title": (vehicle or {}).get("title", ""), **form_kind(info, vehicle, fr.url)}
 
 

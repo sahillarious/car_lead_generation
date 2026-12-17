@@ -47,7 +47,7 @@ def summarize(res, d: Path) -> dict:
     fd = frm.detail if frm else {}
     v = res.vehicle or {}
     return {
-        "site": res.input_url, "browser": f'{res.browser.get("used", "")} {res.browser.get("version", "")}'.strip(), "platform": "/".join(res.platform), "stage_reached": last.stage if last else "-",
+        "site": res.input_url, "browser": f'{res.browser.get("used", "")} {res.browser.get("version", "")}'.strip(), "platform": res.platform, "stage_reached": last.stage if last else "-",
         "status": res.status, "reason": res.reason, "vehicle": v.get("title", ""),
         "vehicle_heuristics": "+".join(v.get("heuristics", [])) or v.get("source", ""),
         "form_mode": (fd.get("mode", "") + (f" via '{fd['trigger']}'" if fd.get("trigger") else "")) if fd else "",

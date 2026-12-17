@@ -55,4 +55,10 @@ provably created none (`BLOCKED`, or `FAILED_SUBMIT` from validation errors) do 
   (`status: IN_PROGRESS` until the run ends), so a hang still leaves evidence.
 - `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch.
 
+Verdict rule (a tightening): `CONFIRMED` needs 2+ signals **and at least one that is not just page UI**: a lead-carrying POST
+(our email or phone in it) with 2xx or a 301/302/303, or a thank-you URL. Thank-you text + form gone with no lead POST is
+`SUBMITTED_UNCONFIRMED: UI-only confirmation, no lead POST seen`. The verdict is never finalized on the first poll: it waits a
+settle window (1.5 s once CONFIRMED shows; up to 6 s for a UI-only result to see whether the POST arrives), still inside the
+poll budget and watchdog, and is computed from every signal seen, so `verdict.json` agrees with itself.
+
 Final statuses: `CONFIRMED`, `SUBMITTED_UNCONFIRMED`, `BLOCKED`, `FAILED_<stage>`, `TIMEOUT`, `DRY_RUN_OK`.

@@ -1,0 +1,57 @@
+{
+ "site": "naperville",
+ "note": "Recorded from a real live run (field NAMES only, no values). Final observation after the settle window.",
+ "url_before": "https://dealer.example/vehicle",
+ "url_after": "https://dealer.example/vehicle",
+ "new_lines": [
+  "Thank You!",
+  "An Experienced Internet Manager Will Contact You Shortly"
+ ],
+ "form_before": true,
+ "form_after": false,
+ "calls": [
+  {
+   "method": "POST",
+   "url": "https://www.chevroletofnaperville.com/api/lead/save/4449f4fb-b22f-4f5a-8de4-c3fb194c7f71",
+   "status": 200,
+   "resource_type": "xhr",
+   "content_type": "application/json; charset=UTF-8",
+   "post_bytes": 887,
+   "post_keys": [
+    "AltDealerId",
+    "Browser",
+    "Comments",
+    "Device",
+    "Email",
+    "EntryUrl",
+    "ExtendedFields",
+    "FirstName",
+    "LastName",
+    "LeadSource",
+    "LeadType",
+    "OS",
+    "Phone",
+    "ThirdPartyJson",
+    "VehicleId",
+    "VehicleModelCode",
+    "VehicleType",
+    "Vin"
+   ],
+   "carries_lead": true,
+   "body_ok": null,
+   "explicit_reject": false,
+   "resp_content_type": "application/json; charset=utf-8",
+   "resp_bytes": 121,
+   "body_snippet": "{\"leadId\":59174743,\"internalId\":\"210ab7a1-337e-48dd-aaf9-f40b044aec6f\",\"leadSource\":\"Website - Confirm Availability New\"}",
+   "body_note": ""
+  }
+ ],
+ "expected": {
+  "status": "CONFIRMED",
+  "signals": [
+   "form_gone",
+   "http_post_ok",
+   "thanks_text"
+  ]
+ }
+}

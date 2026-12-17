@@ -4,7 +4,8 @@ import logging
 import pytest
 from playwright.sync_api import sync_playwright
 
-from leadbot.dealer import detect_platform, zip_from_jsonld, zip_from_text
+from leadbot.dealer import detect_platform, single_platform, zip_from_jsonld, zip_from_text
+from leadbot.form import clean_heading
 from leadbot.form import classify_field, fill_form, form_mode, scan_frames
 from leadbot.vehicle import MIN_SCORE, score_vehicle_link
 
@@ -91,3 +92,15 @@ def test_fill_skips_honeypots_and_reads_back():
         assert pg.input_value("[name=nickname]") == ""
         assert not res["required_skipped"] and all(x["ok"] for x in res["filled"])
         b.close()
+
+
+def test_platform_is_one_value_only_when_exactly_one_fingerprint_matches():
+    assert single_platform(["DealerOn"]) == "DealerOn"
+    assert single_platform(["DealerOn", "Dealer Inspire", "Dealer.com"]) == "unknown"     # ambiguous: not a platform
+    assert single_platform([]) == "unknown" and single_platform(["unknown"]) == "unknown"
+
+
+def test_form_heading_loses_a_trailing_close_label():
+    assert clean_heading("Unlock Price close") == "Unlock Price"
+    assert clean_heading("Get a Quote \u00d7") == "Get a Quote" and clean_heading("Contact us x") == "Contact us"
+    assert clean_heading("Close the deal") == "Close the deal" and clean_heading("Check Availability") == "Check Availability" and clean_heading("") == ""

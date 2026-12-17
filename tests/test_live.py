@@ -26,7 +26,10 @@ FORM_BODY = """<form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
  <script>
  const mode = '%(mode)s', f = document.getElementById('f'), msg = document.getElementById('msg');
  f.onsubmit = async e => { e.preventDefault();
-   await fetch('/api/lead', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+   const send = () => fetch('/api/lead', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+   if (mode === 'ui_only') { f.style.display = 'none'; msg.textContent = "Thank you! We'll be in touch shortly."; return; }          // thank-you, but nothing is ever sent
+   if (mode === 'late_post') { f.style.display = 'none'; msg.textContent = "Thank you! We'll be in touch shortly."; setTimeout(send, 1000); return; }  // UI first, POST 1 s later
+   await send();
    if (mode === 'late_thanks') { f.style.display = 'none'; setTimeout(() => { msg.textContent = "Thank you! We'll be in touch shortly."; }, 700); }
    if (mode === 'ok') { msg.textContent = "Thank you! We'll be in touch shortly."; f.style.display = 'none'; }
    if (mode === 'challenge') document.body.insertAdjacentHTML('beforeend', '<iframe src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>');
@@ -51,7 +54,7 @@ def mock(tmp_path, monkeypatch):
         if req.method == "POST" and u.path == "/api/lead":
             state["posts"] += 1
             state["ledger_at_post"] = json.loads(state["ledger"].read_text()) if state["ledger"].exists() else None
-            return route.fulfill(status=200, content_type=state.get("lead_ct", "application/json"), body=state.get("lead_body", '{"success": true}'))
+            return route.fulfill(status=state.get("lead_status", 200), content_type=state.get("lead_ct", "application/json"), body=state.get("lead_body", '{"success": true}'))
         page = {"/": HOME_HTML, "/new-inventory/": INV_HTML}.get(u.path)
         if u.path.startswith("/new/"):
             page = vdp_html(state["mode"], state["framed"])

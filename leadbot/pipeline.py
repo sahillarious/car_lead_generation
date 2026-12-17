@@ -9,7 +9,7 @@ from typing import Any
 from playwright.sync_api import Page
 
 from . import browser, budget, consent, form, inventory, ledger, overlays, submit, vehicle
-from .dealer import detect_platform, extract_zip
+from .dealer import detect_platform, extract_zip, single_platform
 from .evidence import Evidence
 from .models import BLOCKED, CONFIRMED, DRY_RUN_OK, TIMEOUT, RunResult, StageResult
 from .watchdog import Watchdog
@@ -134,9 +134,10 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
         if not step(hp):
             return
         cur["stage"] = "INVENTORY"
-        res.platform = detect_platform(page.content())
+        res.platform_fingerprints = [x for x in detect_platform(page.content()) if x != "unknown"]
+        res.platform = single_platform(res.platform_fingerprints)
         res.dealer_zip, zsrc = extract_zip(page)
-        ev.log.info("platform=%s dealer_zip=%s (%s)", res.platform, res.dealer_zip, zsrc)
+        ev.log.info("platform=%s (fingerprints: %s) dealer_zip=%s (%s)", res.platform, res.platform_fingerprints, res.dealer_zip, zsrc)
         inv = inventory.find_inventory(page, hp.detail["final_url"], ev)
         if not step(inv):
             return

@@ -36,7 +36,8 @@ class RunResult:
     urls_visited: list[str] = field(default_factory=list)
     vehicle: dict[str, Any] | None = None
     signals: list[str] = field(default_factory=list)
-    platform: list[str] = field(default_factory=list)
+    platform: str = "unknown"  # exactly one fingerprint matched -> its name, else "unknown"
+    platform_fingerprints: list[str] = field(default_factory=list)  # every fingerprint that matched (evidence)
     dealer_zip: str | None = None
     form_info: dict[str, Any] = field(default_factory=dict)  # heading, vehicle title near the form, form_kind
     verdict: dict[str, Any] = field(default_factory=dict)  # live runs: status, reason, signals, negatives

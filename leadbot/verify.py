@@ -4,7 +4,9 @@ Verdict (exactly one):
   BLOCKED          a WAF page, a visible CAPTCHA challenge, a CAPTCHA error, or 401/403/429 on the lead call
                    (and fewer than 2 confirmation signals).
   FAILED_SUBMIT    validation errors are visible and there are fewer than 2 signals: the form was not accepted.
-  CONFIRMED        2+ independent signals and no error text on screen.
+  CONFIRMED        2+ independent signals, at least one of them NOT just page UI (a lead-carrying POST that got 2xx/301/302/303,
+                   or a thank-you URL), and no error text on screen.
+  SUBMITTED_UNCONFIRMED  also: 2+ signals that are ALL page UI (thanks_text + form_gone) with no lead POST seen.
   SUBMITTED_UNCONFIRMED  everything else (we clicked submit, but the site gave us less than 2 signals,
                    or signals conflict with visible error text).
 
@@ -81,6 +83,7 @@ class Observation:
     page_block: str | None = None       # detect_block() on the page after the click (WAF / challenge page)
     challenge_widget: str | None = None  # visible CAPTCHA challenge: RECAPTCHA / HCAPTCHA / TURNSTILE
     line_where: dict[str, str] = field(default_factory=dict)  # thank-you line -> "modal" | "page" | "iframe"
+    seen_signals: list[str] = field(default_factory=list)     # signals seen in EARLIER polls (a toast can vanish): they stay seen
 
 
 @dataclass
@@ -96,6 +99,9 @@ class Verdict:
                 "evidence": self.evidence}
 
 
+UI_ONLY_REASON = "UI-only confirmation, no lead POST seen"
+
+
 def post_ok(c: NetCall) -> bool:
     ok_status = 200 <= c.status < 300 or c.status in (301, 302, 303)
     return c.method.upper() != "GET" and c.carries_lead and ok_status and not c.explicit_reject
@@ -109,7 +115,6 @@ def evaluate(o: Observation) -> Verdict:
     new_text = "\n".join(o.new_lines)
     if THANKS_RX.search(new_text):
         signals.append("thanks_text")
-    evidence = signal_evidence(o)
     before_path = urlparse(o.url_before).path + "?" + urlparse(o.url_before).query
     after = urlparse(o.url_after)
     if o.url_after.split("#")[0] != o.url_before.split("#")[0] and THANKS_URL_RX.search(after.path + "?" + after.query) \
@@ -118,6 +123,11 @@ def evaluate(o: Observation) -> Verdict:
     if o.form_before and not o.form_after:
         signals.append("form_gone")
 
+    for sname in o.seen_signals:  # page-UI signals stay seen (a toast can vanish); http_post_ok never does: it is recomputed
+        if sname != "http_post_ok" and sname not in signals:  # from the recorded calls every time, so a late JSON rejection still counts
+            signals.append(sname)
+    signals.sort(key=lambda n: SIGNAL_NAMES.index(n) if n in SIGNAL_NAMES else 99)
+    evidence = signal_evidence(o)
     errors = [ln for ln in o.new_lines if ERROR_RX.search(ln)][:5]
     lead_calls = [c for c in o.calls if c.carries_lead]
     block = o.page_block or o.challenge_widget
@@ -134,7 +144,9 @@ def evaluate(o: Observation) -> Verdict:
     if errors and len(signals) < 2:
         return Verdict("FAILED_SUBMIT", "VALIDATION_ERRORS: " + "; ".join(errors[:2])[:150], signals, neg, evidence)
     if len(signals) >= 2 and not errors:
-        return Verdict(CONFIRMED, f"{len(signals)} signals: {', '.join(signals)}", signals, neg, evidence)
+        if "http_post_ok" in signals or "thanks_url" in signals:   # at least one signal that is not just page UI
+            return Verdict(CONFIRMED, f"{len(signals)} signals: {', '.join(signals)}", signals, neg, evidence)
+        return Verdict(SUBMITTED_UNCONFIRMED, UI_ONLY_REASON, signals, neg, evidence)
     why = "conflicting: error text visible with signals" if errors else \
         (f"only {len(signals)} signal ({signals[0]})" if signals else "no confirmation signal seen")
     return Verdict(SUBMITTED_UNCONFIRMED, why, signals, neg, evidence)
@@ -165,29 +177,24 @@ def signal_evidence(o: Observation) -> dict[str, Any]:
 
 
 SIGNAL_NAMES = ("http_post_ok", "thanks_text", "thanks_url", "form_gone")
-SETTLE_S = 1.5   # after a verdict is decided early, keep looking this long (at most) so late signals are still recorded
+SETTLE_S = 1.5          # after CONFIRMED first shows, keep watching this long before finalizing
+UI_ONLY_SETTLE_S = 6.0  # after a UI-only confirmation first shows, wait this long for the lead POST to appear
 
 
-def all_signals_evidence(decision_signals: list[str], seen: list[Observation]) -> dict[str, Any]:
-    """EVIDENCE ONLY. Every signal's state, whether it fired at the moment the verdict was decided or only afterwards
-    (`at`: "decision" | "settle" | None), plus its detail. The verdict, its reason and its `signals` list are never
-    recomputed from this: the decision rule is exactly what it was."""
-    later: dict[str, Any] = {}
-    details: dict[str, Any] = {}
-    for o in seen:
-        later.update({s: True for s in evaluate(o).signals})
-        for k, d in signal_evidence(o).items():
-            details.setdefault(k, d)
+def all_signals_evidence(final_signals: list[str], first_seen: dict[str, float], last: Observation) -> dict[str, Any]:
+    """EVIDENCE: every signal's state, consistent with the verdict (`fired` is exactly "in verdict.signals"), when it was first
+    seen (seconds after the click) and its detail."""
+    details = signal_evidence(last)
     out: dict[str, Any] = {}
     for name in SIGNAL_NAMES:
-        at = "decision" if name in decision_signals else ("settle" if later.get(name) else None)
-        entry: dict[str, Any] = {"fired": at is not None, "at": at}
-        if name == "thanks_text" and "thanks_text" in details:
-            entry.update(details["thanks_text"])
-        if name == "thanks_url" and "url_after" in details and at:
-            entry["url_after"] = details["url_after"]
-        if name == "http_post_ok" and "lead_post" in details and at:
-            entry["post"] = {k: details["lead_post"][k] for k in ("url", "status") if k in details["lead_post"]}
+        entry: dict[str, Any] = {"fired": name in final_signals, "first_seen_s": first_seen.get(name)}
+        if entry["fired"]:
+            if name == "thanks_text" and "thanks_text" in details:
+                entry.update(details["thanks_text"])
+            if name == "thanks_url" and "url_after" in details:
+                entry["url_after"] = details["url_after"]
+            if name == "http_post_ok" and "lead_post" in details:
+                entry["post"] = {k: details["lead_post"][k] for k in ("url", "status") if k in details["lead_post"]}
         out[name] = entry
     return out
 
@@ -445,17 +452,25 @@ POLL_TIMEOUT_S = 15.0
 def wait_for_verdict(page: Any, recorder: "NetworkRecorder", before_url: str, before_lines: set[str], group_key: tuple,
                      poll_ms: int = POLL_MS, timeout_s: float = POLL_TIMEOUT_S, guard: Any = None,
                      on_poll: Any = None, before_poll: Any = None, body_delay_s: float = 0.0) -> tuple[Verdict, Observation, int]:
-    """Poll every `poll_ms` for up to `timeout_s`. Stops early on CONFIRMED (2+ signals, no errors) or on
-    BLOCKED (a visible challenge or WAF page: we never try to solve it). Returns (verdict, observation, polls).
-    `guard(label, seconds)` bounds each poll with the watchdog; `on_poll(polls, elapsed_s, obs)` lets the caller
-    keep the latest observation; `before_poll(elapsed_s)` runs first in every poll (the caller takes its ~2 s screenshot
-    there, ahead of anything that could stall). JSON response bodies are only read once `body_delay_s` has passed. A poll that raises (frame detached mid-navigation)
-    is skipped, not fatal: the next poll tries again."""
+    """Poll every `poll_ms`, at most `timeout_s`. The verdict is only finalized after a settle window, never on the first poll:
+      * CONFIRMED showing   -> keep watching SETTLE_S more, then finalize from everything seen;
+      * UI-only confirmation (thank-you text + form gone, no lead POST yet) -> wait up to UI_ONLY_SETTLE_S for the POST, which
+        turns it into CONFIRMED if it arrives with a 2xx/3xx; otherwise it stays SUBMITTED_UNCONFIRMED;
+      * BLOCKED (a visible challenge / WAF page: we never try to solve it) -> finalize at once;
+      * anything else -> keep polling until the timeout.
+    The final verdict is computed from ALL signals seen in any poll (a toast can disappear), so verdict.json is self-consistent.
+    `guard(label, seconds)` bounds each poll with the watchdog; `before_poll(elapsed_s)` runs first in every poll (the ~2 s
+    screenshot); `on_poll(polls, elapsed_s, obs)` keeps the latest observation; JSON bodies are read once `body_delay_s` has
+    passed and always before the final verdict. A poll that raises (frame detached mid-navigation) is skipped."""
     import time
 
     t0 = time.time()
     deadline, polls = t0 + timeout_s, 0
+    acc_lines: set[str] = set()
+    first_seen: dict[str, float] = {}
     obs = Observation(calls=recorder.calls(), url_before=before_url, url_after=before_url)
+    settle_until: float | None = None
+    kind = None
     while True:
         polls += 1
         elapsed = time.time() - t0
@@ -466,8 +481,25 @@ def wait_for_verdict(page: Any, recorder: "NetworkRecorder", before_url: str, be
                 obs = read_observation(page, recorder, before_url, before_lines, group_key, guard, elapsed >= body_delay_s)
         except Exception:
             obs = Observation(calls=recorder.calls(), url_before=before_url, url_after=before_url)
+        acc_lines |= set(obs.new_lines)
+        obs = dataclasses.replace(obs, new_lines=sorted(acc_lines), seen_signals=sorted(first_seen))
         verdict = evaluate(obs)
-        final = verdict.status in (CONFIRMED, BLOCKED) or time.time() >= deadline
+        for sname in verdict.signals:
+            first_seen.setdefault(sname, round(elapsed, 2))
+        now = time.time()
+        if verdict.status == BLOCKED or now >= deadline:
+            final = True
+        else:
+            new_kind = CONFIRMED if verdict.status == CONFIRMED else ("ui_only" if verdict.reason == UI_ONLY_REASON else None)
+            if new_kind is None:
+                settle_until, final = None, False
+            else:
+                if settle_until is None:
+                    settle_until = min(now + (SETTLE_S if new_kind == CONFIRMED else UI_ONLY_SETTLE_S), deadline)
+                elif new_kind == CONFIRMED and kind == "ui_only":  # the POST arrived: only the short window is left
+                    settle_until = min(settle_until, now + SETTLE_S)
+                final = now >= settle_until
+            kind = new_kind
         if final and recorder.has_pending():  # the lead response body is evidence we always want before we stop
             try:
                 recorder.check_bodies(guard)
@@ -475,23 +507,12 @@ def wait_for_verdict(page: Any, recorder: "NetworkRecorder", before_url: str, be
                 pass
             obs = dataclasses.replace(obs, calls=recorder.calls())
             verdict = evaluate(obs)
-            final = verdict.status in (CONFIRMED, BLOCKED) or time.time() >= deadline
+            for sname in verdict.signals:
+                first_seen.setdefault(sname, round(time.time() - t0, 2))
         if on_poll:
             on_poll(polls, time.time() - t0, obs)
         if final:
-            seen = [obs]
-            if verdict.status in (CONFIRMED, BLOCKED) and time.time() < deadline:
-                # Decided early. The decision stands; but keep looking briefly so signals that arrive a moment later
-                # (the thank-you text rendering after a redirect, say) are still recorded as evidence.
-                settle_end = time.time() + SETTLE_S
-                while len({s for o in seen for s in evaluate(o).signals} | set(verdict.signals)) < len(SIGNAL_NAMES) and time.time() < settle_end:
-                    page.wait_for_timeout(poll_ms)
-                    try:
-                        with (guard("settle", CALL_GUARD_S * 2) if guard else nullcontext()):
-                            seen.append(read_observation(page, recorder, before_url, before_lines, group_key, guard))
-                    except Exception:
-                        pass
-            verdict.evidence["all_signals"] = all_signals_evidence(verdict.signals, seen)
+            verdict.evidence["all_signals"] = all_signals_evidence(verdict.signals, first_seen, obs)
             recorder.stop()
             return verdict, obs, polls
         page.wait_for_timeout(poll_ms)

@@ -1,0 +1,66 @@
+{
+ "site": "legacy_toyota",
+ "note": "Recorded from a real live run (field NAMES only, no values). Final observation after the settle window.",
+ "url_before": "https://www.legacytoyotadallas.com/inventory/new-2026-toyota-rav4-xse-awd-hybrid-awd-2t36crav8tw149983/",
+ "url_after": "https://www.legacytoyotadallas.com/thank-you-for-submitting-your-interest/",
+ "new_lines": [],
+ "form_before": true,
+ "form_after": false,
+ "calls": [
+  {
+   "method": "POST",
+   "url": "https://www.legacytoyotadallas.com/inventory/new-2026-toyota-rav4-xse-awd-hybrid-awd-2t36crav8tw149983/",
+   "status": 200,
+   "resource_type": "document",
+   "content_type": "multipart/form-data; boundary=----WebKitFormBoundarybQWguQCAQkli81s1",
+   "post_bytes": 7494,
+   "post_keys": [
+    "ak_hp_textarea",
+    "ak_js",
+    "gform_ajax",
+    "gform_field_values",
+    "gform_source_page_number_18",
+    "gform_submit",
+    "gform_target_page_number_18",
+    "gform_unique_id",
+    "input_1",
+    "input_10",
+    "input_10003",
+    "input_11",
+    "input_12",
+    "input_13",
+    "input_1337",
+    "input_1338",
+    "input_14",
+    "input_16",
+    "input_17",
+    "input_18",
+    "input_2",
+    "input_3",
+    "input_4",
+    "input_6",
+    "input_8",
+    "input_9",
+    "input_9000",
+    "is_submit_18",
+    "recaptcha_response",
+    "state_18"
+   ],
+   "carries_lead": true,
+   "body_ok": null,
+   "explicit_reject": false,
+   "resp_content_type": "text/html; charset=UTF-8",
+   "resp_bytes": null,
+   "body_snippet": "",
+   "body_note": "unavailable: Error"
+  }
+ ],
+ "expected": {
+  "status": "CONFIRMED",
+  "signals": [
+   "form_gone",
+   "http_post_ok",
+   "thanks_url"
+  ]
+ }
+}

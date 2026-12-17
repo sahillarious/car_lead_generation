@@ -1,0 +1,53 @@
+{
+ "site": "lenzen",
+ "note": "Recorded from a real live run (field NAMES only, no values). Final observation after the settle window.",
+ "url_before": "https://dealer.example/vehicle",
+ "url_after": "https://dealer.example/vehicle",
+ "new_lines": [
+  "Thank You!",
+  "An Experienced Internet Manager Will Contact You Shortly"
+ ],
+ "form_before": true,
+ "form_after": false,
+ "calls": [
+  {
+   "method": "POST",
+   "url": "https://www.lenzenchevrolet.com/api/lead/save/5b0b9824-523e-4ac8-b84a-5e694ede73f7",
+   "status": 200,
+   "resource_type": "xhr",
+   "content_type": "application/json; charset=UTF-8",
+   "post_bytes": 1029,
+   "post_keys": [
+    "AltDealerId",
+    "Browser",
+    "Comments",
+    "Device",
+    "DisplayType",
+    "Email",
+    "EntryUrl",
+    "ExtendedFields",
+    "FirstName",
+    "LastName",
+    "LeadSource",
+    "LeadType",
+    "OS",
+    "Phone",
+    "ThirdPartyJson",
+    "VehicleId",
+    "VehicleModelCode",
+    "VehicleType",
+    "Vin"
+   ],
+   "carries_lead": true,
+   "body_ok": null
+  }
+ ],
+ "expected": {
+  "status": "CONFIRMED",
+  "signals": [
+   "form_gone",
+   "http_post_ok",
+   "thanks_text"
+  ]
+ }
+}
