@@ -164,6 +164,34 @@ def signal_evidence(o: Observation) -> dict[str, Any]:
     return ev
 
 
+SIGNAL_NAMES = ("http_post_ok", "thanks_text", "thanks_url", "form_gone")
+SETTLE_S = 1.5   # after a verdict is decided early, keep looking this long (at most) so late signals are still recorded
+
+
+def all_signals_evidence(decision_signals: list[str], seen: list[Observation]) -> dict[str, Any]:
+    """EVIDENCE ONLY. Every signal's state, whether it fired at the moment the verdict was decided or only afterwards
+    (`at`: "decision" | "settle" | None), plus its detail. The verdict, its reason and its `signals` list are never
+    recomputed from this: the decision rule is exactly what it was."""
+    later: dict[str, Any] = {}
+    details: dict[str, Any] = {}
+    for o in seen:
+        later.update({s: True for s in evaluate(o).signals})
+        for k, d in signal_evidence(o).items():
+            details.setdefault(k, d)
+    out: dict[str, Any] = {}
+    for name in SIGNAL_NAMES:
+        at = "decision" if name in decision_signals else ("settle" if later.get(name) else None)
+        entry: dict[str, Any] = {"fired": at is not None, "at": at}
+        if name == "thanks_text" and "thanks_text" in details:
+            entry.update(details["thanks_text"])
+        if name == "thanks_url" and "url_after" in details and at:
+            entry["url_after"] = details["url_after"]
+        if name == "http_post_ok" and "lead_post" in details and at:
+            entry["post"] = {k: details["lead_post"][k] for k in ("url", "status") if k in details["lead_post"]}
+        out[name] = entry
+    return out
+
+
 # ---------------- observers (touch the page; used by the live path) ----------------
 def _carries_lead(body: str) -> bool:
     return any(m in body for m in LEAD_MARKERS)
@@ -451,6 +479,19 @@ def wait_for_verdict(page: Any, recorder: "NetworkRecorder", before_url: str, be
         if on_poll:
             on_poll(polls, time.time() - t0, obs)
         if final:
+            seen = [obs]
+            if verdict.status in (CONFIRMED, BLOCKED) and time.time() < deadline:
+                # Decided early. The decision stands; but keep looking briefly so signals that arrive a moment later
+                # (the thank-you text rendering after a redirect, say) are still recorded as evidence.
+                settle_end = time.time() + SETTLE_S
+                while len({s for o in seen for s in evaluate(o).signals} | set(verdict.signals)) < len(SIGNAL_NAMES) and time.time() < settle_end:
+                    page.wait_for_timeout(poll_ms)
+                    try:
+                        with (guard("settle", CALL_GUARD_S * 2) if guard else nullcontext()):
+                            seen.append(read_observation(page, recorder, before_url, before_lines, group_key, guard))
+                    except Exception:
+                        pass
+            verdict.evidence["all_signals"] = all_signals_evidence(verdict.signals, seen)
             recorder.stop()
             return verdict, obs, polls
         page.wait_for_timeout(poll_ms)

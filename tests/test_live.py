@@ -27,6 +27,7 @@ FORM_BODY = """<form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
  const mode = '%(mode)s', f = document.getElementById('f'), msg = document.getElementById('msg');
  f.onsubmit = async e => { e.preventDefault();
    await fetch('/api/lead', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+   if (mode === 'late_thanks') { f.style.display = 'none'; setTimeout(() => { msg.textContent = "Thank you! We'll be in touch shortly."; }, 700); }
    if (mode === 'ok') { msg.textContent = "Thank you! We'll be in touch shortly."; f.style.display = 'none'; }
    if (mode === 'challenge') document.body.insertAdjacentHTML('beforeend', '<iframe src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>');
  };</script>"""

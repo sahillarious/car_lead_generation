@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from leadbot.verify import (MAX_BODY_BYTES, NetCall, Observation, analyze_body, evaluate, sanitize_snippet)
+from leadbot.verify import (MAX_BODY_BYTES, NetCall, Observation, all_signals_evidence, analyze_body, evaluate, sanitize_snippet)
 from test_hang import dealer, run_cli  # noqa: F401 - fixtures/helpers for the real-process test
 from test_live import mock, result_json  # noqa: F401
 
@@ -129,3 +129,34 @@ def test_body_ok_true_never_adds_a_signal_or_changes_the_verdict():
     quiet = evaluate(Observation(calls=[lead_call(body_ok=None)], **o))
     ided = evaluate(Observation(calls=[lead_call(body_ok=True)], **o))
     assert quiet.status == ided.status == "SUBMITTED_UNCONFIRMED" and quiet.signals == ided.signals == ["http_post_ok"]
+
+
+# ---------------- every signal is always recorded (evidence only) ----------------
+def test_all_signals_helper_marks_decision_time_vs_settle_time_and_never_touches_the_verdict():
+    early = Observation(calls=[lead_call()], new_lines=[], form_after=False)                      # decided on http_post_ok + form_gone
+    later = Observation(calls=[lead_call()], new_lines=[THANKS], line_where={THANKS: "modal"}, form_after=False,
+                        url_before="https://d.example/v", url_after="https://d.example/thank-you/")
+    v = evaluate(early)
+    sig = all_signals_evidence(v.signals, [early, later])
+    assert v.status == "CONFIRMED" and v.signals == ["http_post_ok", "form_gone"]                    # unchanged by the later look
+    assert [sig[n]["at"] for n in ("http_post_ok", "form_gone", "thanks_text", "thanks_url")] == ["decision", "decision", "settle", "settle"]
+    assert sig["thanks_text"]["phrase"] == "Thank You" and sig["thanks_text"]["where"] == "modal" and sig["thanks_url"]["url_after"].endswith("/thank-you/")
+    assert sig["http_post_ok"]["post"]["status"] == 200
+    none = all_signals_evidence([], [Observation()])
+    assert all(none[n] == {"fired": False, "at": None} for n in none) and set(none) == {"http_post_ok", "thanks_text", "thanks_url", "form_gone"}
+
+
+def test_late_signal_is_recorded_after_an_early_verdict_without_changing_it(mock):
+    mock["mode"] = "late_thanks"     # POST ok + form hidden at once -> CONFIRMED; the thank-you text only renders 700 ms later
+    res, d = mock["run"]()
+    v = json.loads((d / "verdict.json").read_text())
+    sig = v["evidence"]["all_signals"]
+    assert res.status == "CONFIRMED" and res.signals == ["http_post_ok", "form_gone"] == v["signals"]   # the decision rule did not move
+    assert sig["thanks_text"]["fired"] and sig["thanks_text"]["at"] == "settle" and sig["thanks_text"]["where"] == "modal"
+    assert sig["thanks_url"] == {"fired": False, "at": None}
+    assert sig["http_post_ok"]["at"] == sig["form_gone"]["at"] == "decision"
+
+
+def test_every_verdict_json_lists_all_four_signals(mock):
+    res, d = mock["run"]()
+    assert set(json.loads((d / "verdict.json").read_text())["evidence"]["all_signals"]) == {"http_post_ok", "thanks_text", "thanks_url", "form_gone"}
