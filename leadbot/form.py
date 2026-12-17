@@ -437,6 +437,86 @@ def _desc(f: dict) -> str:
     return f["label"] or f["placeholder"] or f["name"] or f["id"] or f["aria"] or f["type"]
 
 
+def _judge_boxes(fr: Frame, cands: list[dict]) -> tuple[list[tuple[dict, dict]], list[dict], list[dict]]:
+    """Re-read each candidate checkbox's required markers NOW (a site may add them by script after the form opens) and judge it.
+    -> (to_tick, skipped, required_skipped)."""
+    to_tick: list[tuple[dict, dict]] = []
+    skipped: list[dict] = []
+    required_skipped: list[dict] = []
+    for f in cands:
+        base = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"]}
+        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
+        try:
+            f["reqHowLate"] = loc.evaluate(_RECHECK_JS, timeout=2000)
+            f["errText"] = f.get("errText") or loc.evaluate(
+                "el => { const n = el.closest('fieldset, li') || (el.parentElement && el.parentElement.parentElement); "
+                "const e = n && [...n.querySelectorAll('[role=alert], [aria-live], [class*=error], [class*=invalid], [class*=validation]')]"
+                ".find(c => c.offsetParent && /required|must|please|invalid/i.test(c.innerText || '')); return e ? e.innerText.trim().slice(0, 120) : ''; }",
+                timeout=2000)
+        except Exception:
+            f["reqHowLate"] = []
+        decision, rec = judge_checkbox(f)
+        if decision == "tick":
+            to_tick.append((f, rec))
+            continue
+        skipped.append({**base, "idx": f["idx"], "reason": "not-filled-checkbox", "required": f["required"]})
+        if decision == "required-not-consent":
+            required_skipped.append({**base, "reason": "required-checkbox-not-consent-wording", "required_by": rec["required_by"]})
+        elif f["required"]:  # looks required (class) but no marker above: not ticked, still blocks
+            required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
+    return to_tick, skipped, required_skipped
+
+
+def _tick_boxes(page: Page, fr: Frame, to_tick: list[tuple[dict, dict]], log: Any, stage: str = "fill") -> tuple[list[dict], list[dict]]:
+    """Tick each judged box and read it back. -> (records for consent_ticked, required_skipped entries for boxes that stayed unticked)."""
+    ticked: list[dict] = []
+    required_skipped: list[dict] = []
+    for f, rec in to_tick:
+        info = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"], "idx": f["idx"]}
+        rec.update(name=info["name"], idx=f["idx"], checked=False, stage=stage)
+        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
+        if not ensure_clickable(page, loc, log):
+            rec["error"] = "not-clickable-covered"
+        else:
+            try:
+                loc.check(timeout=3000)
+                rec["checked"] = loc.is_checked(timeout=2000)
+            except Exception as e:
+                rec["error"] = type(e).__name__
+        ticked.append(rec)
+        log.info("form: required %s box %r (required by %s) ticked=%s [%s]", rec["wording"], rec["label"][:70], rec["required_by"], rec["checked"], stage)
+        if not rec["checked"]:
+            required_skipped.append({**info, "reason": "required-consent-box-not-ticked", "required_by": rec["required_by"]})
+    return ticked, required_skipped
+
+
+def final_consent_check(page: Page, form: dict, log: Any) -> tuple[bool, str]:
+    """Right before the submit click: one more look at every visible, still-unticked checkbox of the form (a site may add
+    its required marker late, as Fair Oaks did in 1 of 3 dry runs). Same rules as the fill: a REQUIRED box with consent /
+    terms / privacy / acknowledgement wording is ticked and recorded (stage "pre-submit"); optional boxes are never ticked;
+    a required box with other wording, or one that cannot be ticked, means (False, why): do not click. -> (ok, why)."""
+    fr: Frame = form["frame"]
+    cands = []
+    for f in form["group"]["fields"]:
+        if f["role"] != "checkbox" or f["honeypot"] or f["state"] != "ok":   # hidden / off-screen boxes are never touched
+            continue
+        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
+        try:
+            if loc.is_visible(timeout=1500) and not loc.is_checked(timeout=1500):
+                cands.append(f)
+        except Exception:
+            continue
+    if not cands:
+        return True, "no unticked visible checkbox"
+    to_tick, _, required_skipped = _judge_boxes(fr, cands)
+    ticked, rs2 = _tick_boxes(page, fr, to_tick, log, stage="pre-submit")
+    form.setdefault("consent_ticked", []).extend(ticked)   # the same list the FORM stage detail / result.json hold
+    blocked = required_skipped + rs2
+    if blocked:
+        return False, "; ".join(f'{b["reason"]}: {b["field"]}' for b in blocked)[:150]
+    return True, f"{len(ticked)} required consent box(es) ticked" if ticked else "no required checkbox"
+
+
 @timed_fn("form.fill")
 def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
     fr: Frame = form["frame"]
@@ -531,44 +611,11 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
         log.info("form: %s -> %r readback=%r ok=%s", role, value, back, ok)
         if not ok:
             required_skipped.append({**info, "reason": "readback-mismatch"})
-    for f in cands:  # re-check required markers NOW, with the text fields filled, then judge
-        base = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"]}
-        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
-        try:
-            f["reqHowLate"] = loc.evaluate(_RECHECK_JS, timeout=2000)
-            f["errText"] = f.get("errText") or loc.evaluate(
-                "el => { const n = el.closest('fieldset, li') || (el.parentElement && el.parentElement.parentElement); "
-                "const e = n && [...n.querySelectorAll('[role=alert], [aria-live], [class*=error], [class*=invalid], [class*=validation]')]"
-                ".find(c => c.offsetParent && /required|must|please|invalid/i.test(c.innerText || '')); return e ? e.innerText.trim().slice(0, 120) : ''; }",
-                timeout=2000)
-        except Exception:
-            f["reqHowLate"] = []
-        decision, rec = judge_checkbox(f)
-        if decision == "tick":
-            to_tick.append((f, rec))
-            continue
-        skipped.append({**base, "idx": f["idx"], "reason": "not-filled-checkbox", "required": f["required"]})
-        if decision == "required-not-consent":
-            required_skipped.append({**base, "reason": "required-checkbox-not-consent-wording", "required_by": rec["required_by"]})
-        elif f["required"]:  # looks required (class) but no marker above: not ticked, still blocks
-            required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
-    ticked = []
-    for f, rec in to_tick:  # as a person would: after the text fields
-        info = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"], "idx": f["idx"]}
-        rec.update(name=info["name"], idx=f["idx"], checked=False)
-        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
-        if not ensure_clickable(page, loc, log):
-            rec["error"] = "not-clickable-covered"
-        else:
-            try:
-                loc.check(timeout=3000)
-                rec["checked"] = loc.is_checked(timeout=2000)
-            except Exception as e:
-                rec["error"] = type(e).__name__
-        ticked.append(rec)
-        log.info("form: required %s box %r (required by %s) ticked=%s", rec["wording"], rec["label"][:70], rec["required_by"], rec["checked"])
-        if not rec["checked"]:
-            required_skipped.append({**info, "reason": "required-consent-box-not-ticked", "required_by": rec["required_by"]})
+    to_tick, sk, rs = _judge_boxes(fr, cands)
+    skipped += sk
+    required_skipped += rs
+    ticked, rs2 = _tick_boxes(page, fr, to_tick, log)   # as a person would: after the text fields
+    required_skipped += rs2
     return {"filled": filled, "skipped": skipped, "required_skipped": required_skipped, "consent_ticked": ticked}
 
 

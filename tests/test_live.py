@@ -141,6 +141,35 @@ def test_required_non_consent_box_blocks_the_submit(mock):
     assert [x["reason"] for x in fill["required_skipped"]] == ["required-checkbox-not-consent-wording"]
 
 
+# ---------------- final required-consent re-check right before the click ----------------
+def _late_marker(monkeypatch, js):
+    import leadbot.form as F
+    orig = F.fill_form
+
+    def wrapped(page, form, dealer_zip, log):
+        out = orig(page, form, dealer_zip, log)
+        page.evaluate(js)     # the site adds its required marker only AFTER the fill
+        return out
+    monkeypatch.setattr(F, "fill_form", wrapped)
+
+
+def test_end_to_end_late_required_consent_box_is_ticked_before_the_click_and_the_lead_goes_out(mock, monkeypatch):
+    mock["form_extra"] = '<label><input type="checkbox" id="t" name="terms"> I agree to the Terms and Privacy Policy</label>'
+    _late_marker(monkeypatch, "document.getElementById('t').required = true")      # HTML validation now blocks an unticked submit
+    res, d = mock["run"]()
+    assert res.status == "CONFIRMED" and mock["posts"] == 1
+    ticked = result_json(d)["form_info"]["consent_ticked"]
+    assert [(t["name"], t["stage"], t["checked"]) for t in ticked] == [("terms", "pre-submit", True)]
+
+
+def test_end_to_end_late_required_non_consent_box_stops_before_the_click(mock, monkeypatch):
+    mock["form_extra"] = '<label><input type="checkbox" id="t" name="offers"> Yes, send me special offers</label>'
+    _late_marker(monkeypatch, "document.getElementById('t').required = true")
+    res, d = mock["run"]()
+    assert res.status == "FAILED_FORM" and res.reason.startswith("REQUIRED_CHECKBOX: required-checkbox-not-consent-wording")
+    assert mock["posts"] == 0 and not mock["ledger"].exists()           # never clicked, no ledger entry
+
+
 def test_form_heading_vehicle_title_and_kind_recorded(mock):
     res, d = mock["run"]()
     fi = result_json(d)["form_info"]

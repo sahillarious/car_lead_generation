@@ -98,7 +98,10 @@ accept). Optional boxes (marketing, SMS, newsletters) are never ticked; a requir
 and the run stops at FORM; a hidden or off-screen box is never touched. Every ticked box is recorded in `form_info` and the
 FORM stage detail as `consent_ticked`: its label, legend, `required_by` (how it was judged required), the consent word
 matched, and `also_mentions` (communications / SMS / marketing words in the same label, so a consent that also covers
-texts is visible). Before the submit click the box must still be ticked, like the filled values.
+texts is visible). Required markers are re-read after the text fields are filled (sites add them by script), and once more
+right before the submit click (`consent_ticked[].stage` is `fill` or `pre-submit`); a required box that cannot or must not be
+ticked at that point stops the run before the click (`FAILED_FORM: REQUIRED_CHECKBOX`, no ledger entry). Before the click the
+box must still be ticked, like the filled values.
 
 Inventory index pages: some sites' new-inventory page lists model groups ("72 2027 Honda CR-V ...") rather than vehicles;
 those tiles are filter links, so the page has no vehicle link. When that happens the VDP stage opens one group (a body link

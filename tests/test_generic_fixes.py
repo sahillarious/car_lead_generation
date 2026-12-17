@@ -463,3 +463,49 @@ def test_replay_runs_script_rebuilds_a_run_folder_and_reports_changes(tmp_path):
                                                   "evidence": {}, "negatives": {}}))
     rows = replay(tmp_path)
     assert len(rows) == 1 and rows[0]["changed"] is False and rows[0]["new_status"] == "CONFIRMED"
+
+
+# =============== 5. final required-consent re-check right before the submit click ===============
+from leadbot.form import final_consent_check
+
+
+def prepared(page, extra):
+    page.set_content(BASE % extra)
+    form = scan_frames(page)[0]
+    res = fill_form(page, form, None, LOG)
+    form.update(filled=res["filled"], consent_ticked=res["consent_ticked"])
+    return form
+
+
+def test_final_check_ticks_a_box_that_became_required_after_the_fill(page):
+    form = prepared(page, '<label><input type="checkbox" id="t" name="t"> I understand</label>')
+    assert not page.locator("#t").is_checked() and form["consent_ticked"] == []
+    page.evaluate("document.getElementById('t').setAttribute('aria-required', 'true')")      # the late marker (Fair Oaks)
+    ok, why = final_consent_check(page, form, LOG)
+    assert ok and page.locator("#t").is_checked() and why == "1 required consent box(es) ticked"
+    rec = form["consent_ticked"][0]
+    assert rec["stage"] == "pre-submit" and rec["required_by"] == ["aria-required"] and rec["wording"] == "understand" and rec["checked"]
+
+
+def test_final_check_never_ticks_optional_or_marketing_boxes(page):
+    form = prepared(page, '<label><input type="checkbox" id="a" name="a"> I agree to receive SMS offers</label>'
+                          '<label><input type="checkbox" id="b" name="b"> Send me the newsletter</label>')
+    ok, why = final_consent_check(page, form, LOG)
+    assert ok and why == "no required checkbox" and form["consent_ticked"] == []
+    assert not page.locator("#a").is_checked() and not page.locator("#b").is_checked()
+
+
+def test_final_check_refuses_when_a_late_required_box_is_not_consent_wording(page):
+    form = prepared(page, '<label><input type="checkbox" id="t" name="t"> Yes, send me special offers</label>')
+    page.evaluate("document.getElementById('t').required = true")
+    ok, why = final_consent_check(page, form, LOG)
+    assert not ok and "required-checkbox-not-consent-wording" in why and not page.locator("#t").is_checked()
+
+
+def test_final_check_never_touches_hidden_boxes_and_skips_already_ticked_ones(page):
+    form = prepared(page, '<label><input type="checkbox" id="h" name="h" style="display:none"> I agree to the terms</label>'
+                          '<label><input type="checkbox" id="c" name="c" required> I agree to the privacy policy</label>')
+    assert page.locator("#c").is_checked() and len(form["consent_ticked"]) == 1
+    page.evaluate("document.getElementById('h').required = true")
+    ok, why = final_consent_check(page, form, LOG)
+    assert ok and why == "no unticked visible checkbox" and not page.locator("#h").is_checked() and len(form["consent_ticked"]) == 1

@@ -16,7 +16,7 @@ from typing import Any
 from playwright.sync_api import Frame, Page
 
 from . import budget, consent, ledger
-from .form import FINAL_RX, NEXT_RX, _gkey, advance_if_safe, multi_step_button
+from .form import FINAL_RX, NEXT_RX, _gkey, advance_if_safe, final_consent_check, multi_step_button
 from .overlays import ensure_clickable
 from .models import BLOCKED, CONFIRMED, SUBMITTED_UNCONFIRMED
 from .verify import NetworkRecorder, Observation, Verdict, all_signals_evidence, evaluate, page_lines, wait_for_verdict
@@ -148,6 +148,10 @@ def submit_and_verify(page: Page, form: dict, url: str, ev: Any, ledger_path: Pa
         if btn is None:
             return Verdict("FAILED_SUBMIT", "NO_SUBMIT_BUTTON", []), extra
         extra["button"] = st.button = (btn.inner_text(timeout=2000) or btn.get_attribute("value") or "").strip()[:50]
+    ok, why = final_consent_check(page, form, log)   # one more look at required consent boxes, right before the click
+    extra["consent_final_check"] = why
+    if not ok:  # a required box we cannot or must not tick: the site would reject the form, so do not click
+        return Verdict("FAILED_FORM", f"REQUIRED_CHECKBOX: {why}"[:150], []), extra
     if not ensure_clickable(page, btn, log):
         if ban["found"] and not ban["dismissed"]:
             log.info("consent-banner: submit stays covered; controls seen: %s", ban["seen"])
