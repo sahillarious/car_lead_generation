@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-from leadbot.verify import (MAX_BODY_BYTES, NetCall, Observation, all_signals_evidence, analyze_body, evaluate, sanitize_snippet)
+from leadbot.verify import (MAX_BODY_BYTES, NetCall, Observation, _shape_and_keys, all_signals_evidence, analyze_body,
+                            classify_post, evaluate, sanitize_snippet, site_of, tracker_reason)
 from test_hang import dealer, run_cli  # noqa: F401 - fixtures/helpers for the real-process test
 from test_live import mock, result_json  # noqa: F401
 
@@ -208,8 +209,42 @@ def load_replay(path):
     return fx, obs
 
 
-def test_all_four_recorded_live_runs_are_present():
-    assert [os.path.basename(p) for p in REPLAYS] == ["autonation_honda.json", "legacy_toyota.json", "lenzen.json", "naperville.json"]
+def test_all_five_recorded_live_runs_are_present():
+    assert [os.path.basename(p) for p in REPLAYS] == ["autonation_honda.json", "courtesy.json", "legacy_toyota.json", "lenzen.json", "naperville.json"]
+
+
+@pytest.mark.parametrize("path", REPLAYS, ids=[os.path.basename(p)[:-5] for p in REPLAYS])
+def test_replays_are_full_call_lists_with_real_page_urls(path):
+    fx, obs = load_replay(path)
+    assert "dealer.example" not in fx["url_before"] and fx["url_before"].startswith("https://www.")
+    assert len(fx["calls"]) > 1 or fx["site"] == "legacy_toyota" and len(fx["calls"]) == 7
+    assert "test@gmail.com" not in json.dumps(fx) and "654-3210" not in json.dumps(fx)
+
+
+def test_courtesy_replay_stays_confirmed_without_the_beacon_and_records_the_404():
+    fx, obs = load_replay(os.path.join(os.path.dirname(__file__), "fixtures", "replays", "courtesy.json"))
+    v = evaluate(obs)
+    assert v.status == "CONFIRMED" and v.signals == ["thanks_text", "thanks_url", "form_gone"]    # thanks_url is the non-UI signal
+    assert "http_post_ok" not in v.signals                                                         # the Tealium GIF no longer counts
+    lp = v.evidence["lead_post"]
+    assert lp["status"] == 404 and "courtesychev.com/inventory/" in lp["url"] and lp["counted"] is False
+    assert "tealium" not in lp["url"]
+    nc = v.evidence["not_counted_posts"]
+    assert any("tealiumiq.com" in x["url"] and x["kind"] == "tracker" for x in nc)
+    assert "form POST returned 404" in v.caveats and any("tracker beacons" in c for c in v.caveats)
+    assert json.loads(json.dumps(v.to_dict()))["caveats"] == v.caveats                            # top-level key in verdict.json
+
+
+def test_courtesy_beacon_alone_with_thank_you_text_and_no_url_change_is_unconfirmed():
+    fx, obs = load_replay(os.path.join(os.path.dirname(__file__), "fixtures", "replays", "courtesy.json"))
+    beacons = [c for c in obs.calls if "tealiumiq" in c.url]
+    assert beacons and all(c.carries_lead for c in beacons)                 # the beacon really did echo the lead data
+    o = Observation(calls=beacons, url_before=obs.url_before, url_after=obs.url_before, new_lines=obs.new_lines,
+                    form_before=True, form_after=False)
+    v = evaluate(o)
+    assert v.status == "SUBMITTED_UNCONFIRMED" and v.reason == "UI-only confirmation, no lead POST seen"
+    assert v.signals == ["thanks_text", "form_gone"] and "lead_post" not in v.evidence
+    assert "lead POST not observed" in v.caveats
 
 
 @pytest.mark.parametrize("path", REPLAYS, ids=[os.path.basename(p)[:-5] for p in REPLAYS])
@@ -253,9 +288,153 @@ def test_lead_post_5xx_with_a_thank_you_page_is_not_confirmed_end_to_end(mock):
     mock["lead_status"] = 500
     res, d = mock["run"]()
     assert res.status == "SUBMITTED_UNCONFIRMED" and "http_post_ok" not in res.signals and res.reason == "UI-only confirmation, no lead POST seen"
+    v = json.loads((d / "verdict.json").read_text())
+    assert v["evidence"]["lead_post"]["status"] == 500 and "form POST returned 500" in v["caveats"]
 
 
 def test_verdict_is_never_finalized_on_the_first_poll(mock):
     res, d = mock["run"]()
     r = json.loads((d / "result.json").read_text())
     assert res.status == "CONFIRMED" and r["stages"][-1]["detail"]["polls"] >= 4                  # settle window (1.5 s at 250 ms) was waited through
+
+
+# ---------------- which POST is the lead POST: trackers that echo the form never count ----------------
+PAGE = "https://www.dealer.example/inventory/new-2026-trax/"
+
+
+def post(url, status=200, ct="application/json", rct="", rtype="xhr", snippet="", lead=True):
+    return NetCall("POST", url, status, rtype, ct, 90, ["email"], lead, resp_content_type=rct, body_snippet=snippet)
+
+
+@pytest.mark.parametrize("call,why", [
+    (post("https://collect-us-west-2.tealiumiq.com/acct/2/i.gif", ct="multipart/form-data; boundary=x", rct="image/gif"), "image/gif"),
+    (post("https://www.dealer.example/api/lead", rct="image/png"), "image/png"),                       # first-party, but an image came back
+    (post("https://www.dealer.example/api/lead", status=204), "204"),
+    (post("https://www.dealer.example/api/lead", snippet="GIF89a\x01\x00"), "tiny image"),
+    (post("https://www.dealer.example/api/lead", rtype="ping"), "ping"),
+    (post("https://www.dealer.example/g/collect"), "collect"),                                         # first-party server-side tag
+    (post("https://www.dealer.example/b/beacon"), "beacon"),
+    (post("https://px.ads.example/pixel/123"), "pixel"),
+    (post("https://www.dealer.example/api/ping"), "ping"),
+    (post("https://www.dealer.example/lead/track.gif"), "track"),
+    (post("https://www.dealer.example/lead/x.gif"), "gif"),
+    (post("https://analytics.vendor.example/v1/e"), "analytics"),
+])
+def test_tracker_posts_are_recognised(call, why):
+    r = tracker_reason(call)
+    assert r and why in r
+    assert classify_post(call, PAGE)[0] == "tracker"
+    v = evaluate(Observation(calls=[call], url_before=PAGE, url_after=PAGE, new_lines=[THANKS], form_after=False))
+    assert "http_post_ok" not in v.signals and v.status == "SUBMITTED_UNCONFIRMED"
+
+
+@pytest.mark.parametrize("call,kind", [
+    (post("https://www.dealer.example/api/lead/save/abc"), "lead"),                                   # first-party JSON
+    (post("https://www.dealer.example/inventory/new-2026-trax/", ct="multipart/form-data; boundary=x"), "lead"),  # gform to the page itself
+    (post("https://www.dealer.example/form/confirm.htm", ct="application/x-www-form-urlencoded"), "lead"),
+    (post("https://dealer.example/x", ct="application/x-www-form-urlencoded"), "lead"),                   # same registrable domain
+    (post("https://api.leadvendor.example/v2/submit", ct="application/json"), "lead"),                    # third-party, obvious lead API
+    (post("https://forms.vendor.example/f/123", ct="multipart/form-data; boundary=x"), "lead"),
+    (post("https://www.dealer.example/api/lead", ct="text/plain"), "other"),                            # not form-shaped
+    (post("https://api.heap.example/h", ct="application/json"), "other"),                               # third-party, no lead-API shape
+    (post("https://www.dealer.example/api/lead", lead=False), "other"),                                  # does not carry the lead
+])
+def test_lead_post_needs_form_shape_and_a_first_party_or_lead_api_destination(call, kind):
+    assert classify_post(call, PAGE)[0] == kind
+
+
+def test_json_body_sent_as_text_plain_is_still_form_shaped():
+    c = post("https://www.dealer.example/api/lead", ct="text/plain;charset=UTF-8")
+    c.req_shape = "json"
+    assert classify_post(c, PAGE) == ("lead", "first-party json POST")
+
+
+def test_site_of_handles_ips_and_two_level_suffixes():
+    assert site_of("https://www.courtesychev.com/x") == "courtesychev.com" == site_of("https://collect.courtesychev.com/")
+    assert site_of("https://shop.dealer.co.uk/") == "dealer.co.uk" and site_of("http://127.0.0.1:8000/") == "127.0.0.1"
+    assert site_of("http://dealer.test/") == "dealer.test" and site_of("") == ""
+
+
+def test_request_keys_only_for_form_shaped_bodies_and_printable():
+    assert _shape_and_keys('{"Email": 1, "FirstName": 2}', "text/plain") == ("json", ["Email", "FirstName"])
+    assert _shape_and_keys("a=1&b=2", "application/x-www-form-urlencoded") == ("urlencoded", ["a", "b"])
+    assert _shape_and_keys('--x\r\nContent-Disposition: form-data; name="input_1"\r\n\r\nv\r\n--x--', "multipart/form-data; boundary=x") == ("multipart", ["input_1"])
+    assert _shape_and_keys("\x0a\x8f\x03junk=token&03AFcWeA5" + "z" * 300 + "=", "application/x-protobuffer") == ("", [])   # captcha reload
+    assert _shape_and_keys("a=1&b=2", "text/plain") == ("", [])
+    shape, keys = _shape_and_keys('{"ok": 1, "' + "k" * 200 + '": 2, "bad\\u0001": 3}', "application/json")
+    assert shape == "json" and keys == ["ok"]
+
+
+def test_lead_post_evidence_names_the_form_post_even_when_it_failed_and_lists_what_was_not_counted():
+    beacon = post("https://collect.tags.example/acct/i.gif", ct="multipart/form-data; boundary=x", rct="image/gif")
+    form404 = post(PAGE, status=404, ct="multipart/form-data; boundary=x")
+    v = evaluate(Observation(calls=[beacon, form404, beacon], url_before=PAGE, url_after="https://www.dealer.example/thank-you/",
+                             new_lines=[THANKS], form_after=False))
+    assert v.status == "CONFIRMED" and "http_post_ok" not in v.signals          # thanks_url + thanks_text + form_gone, unchanged rule
+    assert v.evidence["lead_post"]["status"] == 404 and v.evidence["lead_post"]["url"] == PAGE
+    assert v.evidence["not_counted_posts"] == [{"url": "https://collect.tags.example/acct/i.gif", "status": 200, "kind": "tracker",
+                                                "why": "response is image/gif"}]
+    assert v.caveats[0] == "form POST returned 404"
+
+
+def test_a_good_lead_post_is_preferred_over_an_earlier_failed_one():
+    v = evaluate(Observation(calls=[post("https://www.dealer.example/api/lead", status=500), post("https://www.dealer.example/api/lead")],
+                             url_before=PAGE, url_after=PAGE, new_lines=[], form_after=False))
+    assert v.status == "CONFIRMED" and v.evidence["lead_post"]["status"] == 200 and v.evidence["lead_post"]["counted"] is True
+    assert "form POST returned 500" in v.caveats
+
+
+def test_caveat_when_no_lead_post_and_the_page_moved_on():
+    v = evaluate(Observation(url_before=PAGE, url_after="https://www.dealer.example/thank-you/", new_lines=[], form_after=False))
+    assert v.status == "CONFIRMED" and v.caveats == ["lead POST not observed, page navigated away"]
+
+
+def test_a_tracker_403_is_not_a_block():
+    beacon = post("https://collect.tags.example/acct/i.gif", status=403, rct="image/gif")
+    assert evaluate(Observation(calls=[beacon], url_before=PAGE, url_after=PAGE)).status != "BLOCKED"
+    real = post("https://www.dealer.example/api/lead", status=403)
+    assert evaluate(Observation(calls=[real], url_before=PAGE, url_after=PAGE)).status == "BLOCKED"
+
+
+def test_caveats_never_change_the_verdict():
+    for fx_path in REPLAYS:
+        fx, obs = load_replay(fx_path)
+        v = evaluate(obs)
+        import leadbot.verify as vf
+        orig = vf.caveats
+        try:
+            vf.caveats = lambda o: []
+            assert (evaluate(obs).status, evaluate(obs).signals) == (v.status, v.signals)
+        finally:
+            vf.caveats = orig
+
+
+# ---------------- against the mock dealership: a beacon echoing the form ----------------
+def test_beacon_only_with_thank_you_text_is_unconfirmed_end_to_end(mock):
+    mock["mode"] = "beacon_only"
+    res, d = mock["run"]()
+    v = json.loads((d / "verdict.json").read_text())
+    assert mock["beacons"] == 1 and mock["posts"] == 0
+    assert res.status == "SUBMITTED_UNCONFIRMED" and res.reason == "UI-only confirmation, no lead POST seen"
+    assert "lead_post" not in v["evidence"] and v["evidence"]["not_counted_posts"][0]["kind"] == "tracker"
+    assert "lead POST not observed" in v["caveats"]
+    net = json.loads((d / "submit_network.json").read_text())["calls"]
+    gif = next(c for c in net if "/collect/" in c["url"])
+    assert gif["carries_lead"] and gif["resp_content_type"] == "image/gif" and gif["body_snippet"] == ""   # recognised at capture, body never read
+
+
+def test_courtesy_shape_end_to_end_confirmed_by_thank_you_url_with_the_404_as_a_caveat(mock):
+    mock["mode"] = "courtesy"
+    res, d = mock["run"]()
+    v = json.loads((d / "verdict.json").read_text())
+    assert mock["beacons"] == 1 and mock["posts"] == 1
+    assert res.status == "CONFIRMED" and "http_post_ok" not in res.signals and "thanks_url" in res.signals
+    assert v["evidence"]["lead_post"]["status"] == 404 and "/new/" in v["evidence"]["lead_post"]["url"]
+    assert "form POST returned 404" in v["caveats"]
+    assert result_json(d)["verdict"]["caveats"] == v["caveats"]
+
+
+def test_verdict_json_always_has_a_caveats_list(mock):
+    res, d = mock["run"]()
+    v = json.loads((d / "verdict.json").read_text())
+    assert res.status == "CONFIRMED" and v["caveats"] == []

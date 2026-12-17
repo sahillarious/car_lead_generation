@@ -27,6 +27,9 @@ FORM_BODY = """<form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
  const mode = '%(mode)s', f = document.getElementById('f'), msg = document.getElementById('msg');
  f.onsubmit = async e => { e.preventDefault();
    const send = () => fetch('/api/lead', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+   const beacon = () => { const b = new FormData(); b.append('data', JSON.stringify(Object.fromEntries(new FormData(f)))); return fetch('/tag/collect/2/i.gif', {method: 'POST', body: b}); };  // an analytics tag echoing the form
+   if (mode === 'beacon_only') { await beacon(); f.style.display = 'none'; msg.textContent = "Thank you! We'll be in touch shortly."; return; }
+   if (mode === 'courtesy') { await beacon(); await fetch(location.pathname, {method: 'POST', body: new FormData(f)}); location.href = '/thank-you-for-your-interest/'; return; }  // form POST 404s, page moves on
    if (mode === 'ui_only') { f.style.display = 'none'; msg.textContent = "Thank you! We'll be in touch shortly."; return; }          // thank-you, but nothing is ever sent
    if (mode === 'late_post') { f.style.display = 'none'; msg.textContent = "Thank you! We'll be in touch shortly."; setTimeout(send, 1000); return; }  // UI first, POST 1 s later
    await send();
@@ -55,7 +58,14 @@ def mock(tmp_path, monkeypatch):
             state["posts"] += 1
             state["ledger_at_post"] = json.loads(state["ledger"].read_text()) if state["ledger"].exists() else None
             return route.fulfill(status=state.get("lead_status", 200), content_type=state.get("lead_ct", "application/json"), body=state.get("lead_body", '{"success": true}'))
-        page = {"/": HOME_HTML, "/new-inventory/": INV_HTML}.get(u.path)
+        if req.method == "POST" and "/collect/" in u.path:  # analytics beacon: 1x1 GIF
+            state["beacons"] = state.get("beacons", 0) + 1
+            return route.fulfill(status=200, content_type="image/gif", body=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
+        if req.method == "POST" and u.path.startswith("/new/"):  # the form's own POST to the vehicle page: 404
+            state["posts"] += 1
+            return route.fulfill(status=404, content_type="text/html", body="<html><body>Page not found</body></html>")
+        page = {"/": HOME_HTML, "/new-inventory/": INV_HTML,
+                "/thank-you-for-your-interest/": "<html><body><h1>Thank You For Your Interest</h1></body></html>"}.get(u.path)
         if u.path.startswith("/new/"):
             page = vdp_html(state["mode"], state["framed"])
         elif u.path == "/lead-frame":

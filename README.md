@@ -61,4 +61,13 @@ Verdict rule (a tightening): `CONFIRMED` needs 2+ signals **and at least one tha
 settle window (1.5 s once CONFIRMED shows; up to 6 s for a UI-only result to see whether the POST arrives), still inside the
 poll budget and watchdog, and is computed from every signal seen, so `verdict.json` agrees with itself.
 
+What counts as the lead POST (evidence quality, not a looser rule): analytics tags often echo the form's values, so
+"carries our email/phone" is not enough. The POST must also be form-shaped (urlencoded, multipart or JSON), go to the
+dealer's own domain or an obvious lead API (lead / inquiry / form / submit / contact / crm / adf / quote in the host or
+path), and not look like a tracker (an `image/*` response, a 204, a GIF body, a ping/beacon request, or a collect / beacon
+/ pixel / ping / track / analytics / `.gif` URL). `evidence.lead_post` names that POST and its status even when it
+failed (a 404 is recorded, not hidden); `evidence.not_counted_posts` lists the lead-carrying POSTs that were set aside
+and why. `verdict.json` also carries `caveats`: plain-language notes such as "form POST returned 404" or "lead POST not
+observed, page navigated away". Caveats are evidence only and never change the verdict.
+
 Final statuses: `CONFIRMED`, `SUBMITTED_UNCONFIRMED`, `BLOCKED`, `FAILED_<stage>`, `TIMEOUT`, `DRY_RUN_OK`.

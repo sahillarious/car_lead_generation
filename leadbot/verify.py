@@ -11,8 +11,13 @@ Verdict (exactly one):
                    or signals conflict with visible error text).
 
 Signals (each counts once):
-  http_post_ok  a non-GET request CARRYING OUR LEAD DATA (the test email/phone) got 2xx, or a 301/302/303
-                redirect (POST-redirect-GET), and its JSON body does not say success:false / error.
+  http_post_ok  a LEAD POST got 2xx, or a 301/302/303 redirect (POST-redirect-GET), and its JSON body does not say
+                success:false / error. A lead POST is a non-GET request that carries our lead data (the test
+                email/phone), is form-shaped (urlencoded, multipart or JSON), goes to the dealer's own domain or to an
+                obvious lead API (lead / inquiry / form / submit / contact / crm / adf / quote in host or path), and is
+                not a tracker (image/* response, 204, a GIF body, a ping/beacon request, or a collect / beacon / pixel /
+                ping / track / analytics / .gif path). Analytics tags often echo the form's values, so "carries the
+                lead" alone is not enough.
   thanks_text   NEW text (not on the page before the click) like "thank you / received / we'll contact you".
   thanks_url    the URL changed to a thank-you/confirm/success-style path.
   form_gone     the filled form was on screen before the click and is no longer there.
@@ -65,6 +70,7 @@ class NetCall:
     resp_bytes: int | None = None
     body_snippet: str = ""            # <= 200 chars, tags stripped, lead values redacted
     body_note: str = ""               # why no body was read: skipped (too large) / unavailable
+    req_shape: str = ""               # request body shape: json | multipart | urlencoded | "" (anything else)
 
     def summary(self) -> dict[str, Any]:
         d = dict(self.__dict__)
@@ -93,24 +99,99 @@ class Verdict:
     signals: list[str]
     negatives: dict[str, Any] = field(default_factory=dict)
     evidence: dict[str, Any] = field(default_factory=dict)  # what each signal was made of; never changes the decision
+    caveats: list[str] = field(default_factory=list)        # EVIDENCE ONLY: what weakens or qualifies the verdict
 
     def to_dict(self) -> dict[str, Any]:
-        return {"status": self.status, "reason": self.reason, "signals": self.signals, "negatives": self.negatives,
-                "evidence": self.evidence}
+        return {"status": self.status, "reason": self.reason, "signals": self.signals, "caveats": self.caveats,
+                "negatives": self.negatives, "evidence": self.evidence}
 
 
 UI_ONLY_REASON = "UI-only confirmation, no lead POST seen"
 
+# ---------------- which POST is the lead POST (pure) ----------------
+_TRACKER_TOKENS = frozenset({"collect", "beacon", "beacons", "pixel", "pixels", "ping", "track", "tracking", "tracker",
+                             "analytics", "telemetry"})
+_IMAGE_PATH_RX = re.compile(r"\.(?:gif|png|jpe?g|webp)$", re.I)
+_LEAD_API_RX = re.compile(r"(?:^|[/._\-])(?:leads?|inquir|enquir|forms?|submit|submission|contact|crm|adf|quote|prospect)", re.I)
+_TOKEN_SPLIT_RX = re.compile(r"[/._\-]+")
+_SECOND_LEVEL = {"co", "com", "org", "net", "gov", "ac", "edu"}
 
-def post_ok(c: NetCall) -> bool:
+
+def site_of(url: str) -> str:
+    """Registrable domain, approximately: the last two host labels (three for co.uk / com.au style hosts); the whole host
+    for an IP address or a single-label host. Enough to tell the dealer's own domain from a third-party tag."""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    labels = host.split(".")
+    if len(labels) < 3 or host.replace(".", "").isdigit():
+        return host
+    if labels[-2] in _SECOND_LEVEL and len(labels[-1]) == 2:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def tracker_reason(c: NetCall) -> str:
+    """Why this request looks like an analytics/ad beacon rather than a form submission ("" if it does not)."""
+    rct = (c.resp_content_type or "").lower()
+    if rct.startswith("image/"):
+        return f"response is {rct.split(';')[0].strip()}"
+    if c.status == 204:
+        return "204 No Content (beacon-style response)"
+    if c.body_snippet.startswith(("GIF8", "�PNG")):
+        return "response body is a tiny image"
+    if c.resource_type in ("ping", "beacon"):
+        return f"{c.resource_type} request (sendBeacon / a ping)"
+    u = urlparse(c.url)
+    host = (u.hostname or "").lower()
+    site = site_of(c.url)
+    sub = host[: -len(site)].strip(".") if site and host.endswith(site) else ""
+    hit = next((t for t in _TOKEN_SPLIT_RX.split(sub + "/" + u.path.lower()) if t in _TRACKER_TOKENS), None)
+    if hit:
+        return f"tracker-looking URL ({hit})"
+    if _IMAGE_PATH_RX.search(u.path):
+        return "image path (" + u.path.rsplit("/", 1)[-1][:30] + ")"
+    return ""
+
+
+def form_shape(c: NetCall) -> str:
+    if c.req_shape:
+        return c.req_shape
+    ct = (c.content_type or "").lower()
+    return "json" if "json" in ct else "multipart" if "multipart/form-data" in ct else \
+        "urlencoded" if "x-www-form-urlencoded" in ct else ""
+
+
+def classify_post(c: NetCall, page_url: str = "") -> tuple[str, str]:
+    """-> (kind, why), kind 'lead' | 'tracker' | 'other'. Only a 'lead' POST can make http_post_ok, and lead_post evidence
+    always names a 'lead' POST. `page_url` is the page the form was on: its domain is the dealer's (first-party) domain."""
+    if c.method.upper() == "GET" or not c.carries_lead:
+        return "other", "does not carry the lead"
+    tr = tracker_reason(c)
+    if tr:
+        return "tracker", tr
+    shape = form_shape(c)
+    if not shape:
+        return "other", "not form-shaped (" + ((c.content_type or "no content type").split(";")[0] or "?") + ")"
+    if page_url and site_of(c.url) and site_of(c.url) == site_of(page_url):
+        return "lead", f"first-party {shape} POST"
+    u = urlparse(c.url)
+    if _LEAD_API_RX.search((u.hostname or "") + u.path):
+        return "lead", f"{shape} POST to a lead API"
+    return "other", "third-party host, not an obvious lead API"
+
+
+def is_lead_post(c: NetCall, page_url: str = "") -> bool:
+    return classify_post(c, page_url)[0] == "lead"
+
+
+def post_ok(c: NetCall, page_url: str = "") -> bool:
     ok_status = 200 <= c.status < 300 or c.status in (301, 302, 303)
-    return c.method.upper() != "GET" and c.carries_lead and ok_status and not c.explicit_reject
+    return ok_status and not c.explicit_reject and is_lead_post(c, page_url)
 
 
 def evaluate(o: Observation) -> Verdict:
     """The whole decision, from an Observation. No browser needed (this is what the fixture tests drive)."""
     signals: list[str] = []
-    if any(post_ok(c) for c in o.calls):
+    if any(post_ok(c, o.url_before) for c in o.calls):
         signals.append("http_post_ok")
     new_text = "\n".join(o.new_lines)
     if THANKS_RX.search(new_text):
@@ -128,33 +209,43 @@ def evaluate(o: Observation) -> Verdict:
             signals.append(sname)
     signals.sort(key=lambda n: SIGNAL_NAMES.index(n) if n in SIGNAL_NAMES else 99)
     evidence = signal_evidence(o)
+    cav = caveats(o)
     errors = [ln for ln in o.new_lines if ERROR_RX.search(ln)][:5]
-    lead_calls = [c for c in o.calls if c.carries_lead]
+    lead_calls = [c for c in o.calls if c.carries_lead and not tracker_reason(c)]   # a beacon's 403 is not a block
     block = o.page_block or o.challenge_widget
     if not block:
         bad = [c.status for c in lead_calls if c.status in (401, 403, 429)]
-        if bad and not any(post_ok(c) for c in lead_calls):
+        if bad and not any(post_ok(c, o.url_before) for c in lead_calls):
             block = f"HTTP_{bad[0]}"
     if not block and any(CAPTCHA_TEXT_RX.search(ln) for ln in o.new_lines):
         block = "CAPTCHA_REQUIRED"
     neg = {k: v for k, v in (("errors", errors), ("blocked", block)) if v}
 
     if block and len(signals) < 2:
-        return Verdict(BLOCKED, f"VERIFY: {block}", signals, neg, evidence)
+        return Verdict(BLOCKED, f"VERIFY: {block}", signals, neg, evidence, cav)
     if errors and len(signals) < 2:
-        return Verdict("FAILED_SUBMIT", "VALIDATION_ERRORS: " + "; ".join(errors[:2])[:150], signals, neg, evidence)
+        return Verdict("FAILED_SUBMIT", "VALIDATION_ERRORS: " + "; ".join(errors[:2])[:150], signals, neg, evidence, cav)
     if len(signals) >= 2 and not errors:
         if "http_post_ok" in signals or "thanks_url" in signals:   # at least one signal that is not just page UI
-            return Verdict(CONFIRMED, f"{len(signals)} signals: {', '.join(signals)}", signals, neg, evidence)
-        return Verdict(SUBMITTED_UNCONFIRMED, UI_ONLY_REASON, signals, neg, evidence)
+            return Verdict(CONFIRMED, f"{len(signals)} signals: {', '.join(signals)}", signals, neg, evidence, cav)
+        return Verdict(SUBMITTED_UNCONFIRMED, UI_ONLY_REASON, signals, neg, evidence, cav)
     why = "conflicting: error text visible with signals" if errors else \
         (f"only {len(signals)} signal ({signals[0]})" if signals else "no confirmation signal seen")
-    return Verdict(SUBMITTED_UNCONFIRMED, why, signals, neg, evidence)
+    return Verdict(SUBMITTED_UNCONFIRMED, why, signals, neg, evidence, cav)
+
+
+def pick_lead_post(o: Observation) -> NetCall | None:
+    """The form's lead POST for evidence: the last one that counted (2xx/3xx), else the last lead POST whatever its
+    status (a 404 is recorded, not hidden). Trackers that echo the lead are never picked."""
+    leads = [c for c in o.calls if is_lead_post(c, o.url_before)]
+    good = [c for c in leads if post_ok(c, o.url_before)]
+    return (good or leads or [None])[-1]
 
 
 def signal_evidence(o: Observation) -> dict[str, Any]:
     """What the signals were made of (evidence only, never an input to the decision): the matched thank-you phrase, the
-    pattern, where on screen it was found, the lead POST's response, and a note when body and page disagree."""
+    pattern, where on screen it was found, the lead POST's response, the lead-carrying POSTs that were NOT counted (and
+    why), and a note when body and page disagree."""
     ev: dict[str, Any] = {}
     for ln in o.new_lines:
         hit = next(((n, m.group(0)) for n, p in THANKS_PATTERNS if (m := re.search(p, ln, re.I))), None)
@@ -163,17 +254,56 @@ def signal_evidence(o: Observation) -> dict[str, Any]:
                                  "pattern_regex": dict(THANKS_PATTERNS)[hit[0]], "line": ln[:200],
                                  "where": o.line_where.get(ln, "page")}
             break
-    lead = [c for c in o.calls if c.carries_lead]
-    if lead:
-        c = lead[-1]
+    c = pick_lead_post(o)
+    if c is not None:
         ev["lead_post"] = {"url": c.url.split("?")[0], "status": c.status, "content_type": c.resp_content_type,
-                           "bytes": c.resp_bytes, "body_ok": c.body_ok, "body_snippet": c.body_snippet, "body_note": c.body_note}
+                           "bytes": c.resp_bytes, "body_ok": c.body_ok, "body_snippet": c.body_snippet, "body_note": c.body_note,
+                           "why": classify_post(c, o.url_before)[1], "counted": post_ok(c, o.url_before)}
         if c.body_ok is False and "thanks_text" in ev:
             ev["signals_conflict"] = ("the lead POST's response body looks like a failure while the page shows thank-you "
                                       "text; the verdict was decided by the signal rules, not by the body")
+    excluded, seen = [], set()
+    for x in o.calls:
+        kind, why = classify_post(x, o.url_before)
+        key = (x.url.split("?")[0], x.status, why)
+        if x.carries_lead and kind != "lead" and key not in seen:
+            seen.add(key)
+            excluded.append({"url": key[0], "status": x.status, "kind": kind, "why": why})
+    if excluded:
+        ev["not_counted_posts"] = excluded[:8]
     if o.url_after != o.url_before:
         ev["url_after"] = o.url_after.split("?")[0]
     return ev
+
+
+def _navigated(o: Observation) -> bool:
+    return bool(o.url_after) and o.url_after.split("#")[0] != o.url_before.split("#")[0]
+
+
+def caveats(o: Observation) -> list[str]:
+    """EVIDENCE ONLY (never an input to the verdict): plain-language notes on what weakens or qualifies the verdict,
+    e.g. "form POST returned 404" or "lead POST not observed, page navigated away"."""
+    out: list[str] = []
+    leads = [c for c in o.calls if is_lead_post(c, o.url_before)]
+    for c in leads:
+        if not (200 <= c.status < 300 or c.status in (301, 302, 303)):
+            out.append(f"form POST returned {c.status}")
+        elif c.explicit_reject:
+            out.append("form POST response rejected the lead (JSON success:false / error)")
+    if not leads:
+        out.append("lead POST not observed" + (", page navigated away" if _navigated(o) else ""))
+    trackers = sorted({urlparse(c.url).hostname or "?" for c in o.calls if classify_post(c, o.url_before)[0] == "tracker"})
+    if trackers:
+        out.append("lead data also seen in tracker beacons, not counted (" + ", ".join(trackers[:3]) + ")")
+    others = [c for c in o.calls if classify_post(c, o.url_before)[0] == "other" and c.carries_lead]
+    for c in others[:2]:
+        out.append(f"a POST carrying lead data was not counted: {classify_post(c, o.url_before)[1]} ({urlparse(c.url).hostname})")
+    picked = pick_lead_post(o)
+    if picked is not None and picked.body_note.startswith("unavailable"):
+        out.append("lead POST response body unavailable" + (" (page navigated away)" if _navigated(o) else ""))
+    if picked is not None and picked.body_ok is False:
+        out.append("lead POST response body looks like a failure")
+    return list(dict.fromkeys(out))
 
 
 SIGNAL_NAMES = ("http_post_ok", "thanks_text", "thanks_url", "form_gone")
@@ -204,16 +334,30 @@ def _carries_lead(body: str) -> bool:
     return any(m in body for m in LEAD_MARKERS)
 
 
-def _keys(body: str, content_type: str) -> list[str]:
-    try:
-        if "json" in content_type or body.lstrip().startswith("{"):
+_KEY_OK_RX = re.compile(r"^[\x20-\x7e]{1,80}$")
+
+
+def _shape_and_keys(body: str, content_type: str) -> tuple[str, list[str]]:
+    """-> (shape, field NAMES) of a request body. Only form-shaped bodies (JSON, multipart, urlencoded) are parsed;
+    anything else (protobuf, binary, plain text) gives shape "" and no keys, so captcha tokens or binary junk never
+    land in the evidence as "keys". Names are printable and at most 80 chars."""
+    ct = (content_type or "").lower()
+    shape, keys = "", []
+    if "json" in ct or body.lstrip()[:1] in ("{", "["):
+        try:
             data = json.loads(body)
-            return sorted(data) if isinstance(data, dict) else []
-    except Exception:
-        pass
-    if "multipart" in content_type:
-        return sorted(set(re.findall(r'name="([^"]+)"', body)))
-    return sorted(parse_qs(body, keep_blank_values=True))
+            shape, keys = "json", (list(data) if isinstance(data, dict) else [])
+        except Exception:
+            pass
+    if not shape and "multipart/form-data" in ct:
+        shape, keys = "multipart", re.findall(r'name="([^"]+)"', body)
+    elif not shape and "x-www-form-urlencoded" in ct:
+        shape, keys = "urlencoded", list(parse_qs(body, keep_blank_values=True))
+    return shape, sorted({k for k in keys if isinstance(k, str) and _KEY_OK_RX.match(k)})[:80]
+
+
+def _keys(body: str, content_type: str) -> list[str]:
+    return _shape_and_keys(body, content_type)[1]
 
 
 MAX_BODY_BYTES = 256 * 1024   # a lead response bigger than this is not read at all
@@ -285,9 +429,18 @@ class NetworkRecorder:
             raw = req.post_data_buffer or b""
             body = raw.decode("utf-8", "replace")
             ct = req.headers.get("content-type") or ""
-            call = NetCall(req.method, resp.url, resp.status, req.resource_type, ct, len(raw), _keys(body, ct), _carries_lead(body))
+            shape, keys = _shape_and_keys(body, ct)
+            call = NetCall(req.method, resp.url, resp.status, req.resource_type, ct, len(raw), keys, _carries_lead(body),
+                           req_shape=shape)
+            try:  # response headers are already in hand (no browser round trip): a tracker is recognisable right away
+                h = resp.headers
+                call.resp_content_type = h.get("content-type") or ""
+                if (h.get("content-length") or "").isdigit():
+                    call.resp_bytes = int(h["content-length"])
+            except Exception:
+                pass
             self._calls.append(call)
-            if call.carries_lead:
+            if call.carries_lead and not tracker_reason(call):   # a beacon's 43-byte GIF is not worth a browser call
                 self._pending.append((call, resp))
             if self._sink:
                 self._sink(call.summary())
