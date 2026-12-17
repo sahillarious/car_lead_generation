@@ -16,7 +16,7 @@ THANKS = "Thank You! An Experienced Internet Manager Will Contact You Shortly"
 
 
 def lead_call(**kw):
-    return NetCall("POST", "https://d.example/api/lead/save/abc?token=1", 200, "xhr", "application/json", 90, ["Email"], True, **kw)
+    return NetCall("POST", "https://d.example/api/lead/save/abc?token=1", 200, "xhr", "application/json", 90, ["Email"], True, lead_values=4, **kw)
 
 
 # ---------------- thanks_text evidence ----------------
@@ -209,8 +209,8 @@ def load_replay(path):
     return fx, obs
 
 
-def test_all_five_recorded_live_runs_are_present():
-    assert [os.path.basename(p) for p in REPLAYS] == ["autonation_honda.json", "courtesy.json", "legacy_toyota.json", "lenzen.json", "naperville.json"]
+def test_all_six_recorded_live_runs_are_present():
+    assert [os.path.basename(p) for p in REPLAYS] == ["autonation_honda.json", "courtesy.json", "legacy_toyota.json", "lenzen.json", "naperville.json", "richfield.json"]
 
 
 @pytest.mark.parametrize("path", REPLAYS, ids=[os.path.basename(p)[:-5] for p in REPLAYS])
@@ -302,8 +302,8 @@ def test_verdict_is_never_finalized_on_the_first_poll(mock):
 PAGE = "https://www.dealer.example/inventory/new-2026-trax/"
 
 
-def post(url, status=200, ct="application/json", rct="", rtype="xhr", snippet="", lead=True):
-    return NetCall("POST", url, status, rtype, ct, 90, ["email"], lead, resp_content_type=rct, body_snippet=snippet)
+def post(url, status=200, ct="application/json", rct="", rtype="xhr", snippet="", lead=True, values=4):
+    return NetCall("POST", url, status, rtype, ct, 90, ["email"], lead, resp_content_type=rct, body_snippet=snippet, lead_values=values)
 
 
 @pytest.mark.parametrize("call,why", [

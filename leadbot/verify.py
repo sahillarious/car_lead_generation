@@ -72,6 +72,7 @@ class NetCall:
     body_snippet: str = ""            # <= 200 chars, tags stripped, lead values redacted
     body_note: str = ""               # why no body was read: skipped (too large) / unavailable
     req_shape: str = ""               # request body shape: json | multipart | urlencoded | "" (anything else)
+    lead_values: int | None = None    # how many of our 4 distinct values (first, last, email, phone) the body carried; None = not measured
 
     def summary(self) -> dict[str, Any]:
         d = dict(self.__dict__)
@@ -134,6 +135,41 @@ def site_of(url: str) -> str:
     return ".".join(labels[-2:])
 
 
+# A FIRST-PARTY POST to a logging / telemetry endpoint is not the lead POST, even if it echoes the lead (e.g.
+# /api/LogConsumer/SaveCosnumerEvents). Path segments are split on / . - _ and camelCase; a token that is, or ends with, one of these
+# words marks it. Matching is on tokens, so /api/loglead/save (a lead endpoint whose name merely starts with "log") is untouched.
+_LOGGING_TOKENS = frozenset({"log", "logs", "logger", "logging", "event", "events", "telemetry", "metric", "metrics", "tracking",
+                             "audit", "diagnostic", "diagnostics", "beacon", "analytics"})
+_LOGGING_SUFFIXES = ("events", "telemetry", "metrics", "tracking")
+_CAMEL_RX = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def logging_path_token(path: str) -> str:
+    for seg in re.split(r"[/.\-_]+", _CAMEL_RX.sub("/", path)):
+        t = seg.lower()
+        if t in _LOGGING_TOKENS or (len(t) > 6 and t.endswith(_LOGGING_SUFFIXES)):
+            return t
+    return ""
+
+
+_KEY_KINDS = {"first": re.compile(r"first|fname|given", re.I), "last": re.compile(r"last|lname|surname|family", re.I),
+              "email": re.compile(r"e-?mail", re.I), "phone": re.compile(r"phone|mobile|\btel", re.I)}
+
+
+def lead_value_count(c: "NetCall") -> int:
+    """How many of our four distinct values (first name, last name, email, phone) this POST carried. Measured from the body
+    at capture time (`lead_values`); for recordings made before that, estimated from the field NAMES in the request."""
+    if c.lead_values is not None:
+        return c.lead_values
+    return sum(1 for rx in _KEY_KINDS.values() if any(rx.search(k) for k in c.post_keys))
+
+
+def is_form_own_post(c: "NetCall", page_url: str) -> bool:
+    """The form's own submit POST: a POST back to the page the form is on (what a form without a JS API does)."""
+    return bool(page_url) and urlparse(c.url).path.rstrip("/") == urlparse(page_url).path.rstrip("/") \
+        and site_of(c.url) == site_of(page_url)
+
+
 def tracker_reason(c: NetCall) -> str:
     """Why this request looks like an analytics/ad beacon rather than a form submission ("" if it does not)."""
     rct = (c.resp_content_type or "").lower()
@@ -188,6 +224,14 @@ def classify_post(c: NetCall, page_url: str = "") -> tuple[str, str]:
     if not shape:
         return "other", "not form-shaped (" + ((c.content_type or "no content type").split(";")[0] or "?") + ")"
     if page_url and site_of(c.url) and site_of(c.url) == site_of(page_url):
+        if is_form_own_post(c, page_url):
+            return "lead", f"first-party {shape} POST (the form's own submit)"
+        log_tok = logging_path_token(urlparse(c.url).path)
+        if log_tok:
+            return "other", f"first-party POST to a logging/telemetry path ({log_tok})"
+        n = lead_value_count(c)
+        if n < 3:
+            return "other", f"first-party POST carries only {n} of our 4 lead values"
         return "lead", f"first-party {shape} POST"
     beacon = _beacon_endpoint(c)
     if beacon:
@@ -258,7 +302,8 @@ def pick_lead_post(o: Observation) -> NetCall | None:
     status (a 404 is recorded, not hidden). Trackers that echo the lead are never picked."""
     leads = [c for c in o.calls if is_lead_post(c, o.url_before)]
     good = [c for c in leads if post_ok(c, o.url_before)]
-    return (good or leads or [None])[-1]
+    first = [c for c in (good or leads) if o.url_before and site_of(c.url) == site_of(o.url_before)]   # the dealer's own POST first
+    return (first or good or leads or [None])[-1]
 
 
 def signal_evidence(o: Observation) -> dict[str, Any]:
@@ -354,6 +399,20 @@ def all_signals_evidence(final_signals: list[str], first_seen: dict[str, float],
 # ---------------- observers (touch the page; used by the live path) ----------------
 def _carries_lead(body: str) -> bool:
     return any(m in body for m in LEAD_MARKERS)
+
+
+_FIRST_RX = re.compile(r'(?:"|=|\r\n\r\n)Test(?:"|&|\r\n|$)')
+_LAST_RX = re.compile(r'(?:"|=|\r\n\r\n)Lead(?:"|&|\r\n|$)')
+_FULL_RX = re.compile(r'(?:"|=|\r\n\r\n)Test(?: |\+|%20)Lead(?:"|&|\r\n|$)')
+
+
+def count_lead_values(body: str) -> int:
+    """How many of our four distinct values (first name, last name, email, phone) appear in a request body."""
+    b = body
+    email = any(m in b for m in ("test@gmail.com", "test%40gmail.com"))
+    phone = any(m in b for m in ("8476543210", "847-654-3210", "847%2D654%2D3210", "%28847%29", "(847) 654-3210"))
+    full = bool(_FULL_RX.search(b))
+    return int(email) + int(phone) + int(full or bool(_FIRST_RX.search(b))) + int(full or bool(_LAST_RX.search(b)))
 
 
 _KEY_OK_RX = re.compile(r"^[\x20-\x7e]{1,80}$")
@@ -453,7 +512,7 @@ class NetworkRecorder:
             ct = req.headers.get("content-type") or ""
             shape, keys = _shape_and_keys(body, ct)
             call = NetCall(req.method, resp.url, resp.status, req.resource_type, ct, len(raw), keys, _carries_lead(body),
-                           req_shape=shape)
+                           req_shape=shape, lead_values=count_lead_values(body))
             try:  # response headers are already in hand (no browser round trip): a tracker is recognisable right away
                 h = resp.headers
                 call.resp_content_type = h.get("content-type") or ""

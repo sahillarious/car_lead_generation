@@ -81,7 +81,11 @@ The POST must also be form-shaped (urlencoded, multipart or JSON) and not look l
 to the dealer's own domain or to a **third-party host** (often the dealer's CRM or lead vendor); on a third-party host it
 must also not be a beacon-style endpoint (a one- or two-letter last path segment such as `/v1/t`, or event(s) / identify
 / batch / capture / metrics / log / pageview / conversion in the path), and a counted third-party POST adds the caveat
-"lead POST went to a third-party host (...)". It still counts only with 2xx or 301/302/303, and `CONFIRMED` still needs
+"lead POST went to a third-party host (...)". A **first-party** POST counts only if it is the form's own submit (a POST back to
+the page the form is on) or it carries at least 3 of our 4 distinct values (first name, last name, email, phone; measured
+from the request body, `lead_values`), and its path is not logging or telemetry (a path word `log`, `event(s)`, `telemetry`,
+`metrics`, `tracking`..., including camelCase such as `/api/LogConsumer/SaveCosnumerEvents`; `/api/loglead/save` is not
+one). Excluded POSTs are listed in `evidence.not_counted_posts` with the reason. It still counts only with 2xx or 301/302/303, and `CONFIRMED` still needs
 two or more signals, one of them not page UI. `evidence.lead_post` names that POST and its status even when it
 failed (a 404 is recorded, not hidden); `evidence.not_counted_posts` lists the lead-carrying POSTs that were set aside
 and why. `verdict.json` also carries `caveats`: plain-language notes such as "form POST returned 404" or "lead POST not

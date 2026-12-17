@@ -54,7 +54,7 @@ def test_post_with_success_false_body_is_not_a_signal():
 
 
 def test_redirect_after_post_counts():
-    redir = NetCall("POST", "https://d.test/lead", 302, "document", "application/x-www-form-urlencoded", 80, [], True)
+    redir = NetCall("POST", "https://d.test/lead", 302, "document", "application/x-www-form-urlencoded", 80, [], True, lead_values=4)
     v = evaluate(obs(calls=[redir], url_after="https://d.test/thank-you?id=1"))
     assert v.status == CONFIRMED and "thanks_url" in v.signals
 

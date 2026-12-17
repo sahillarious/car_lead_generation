@@ -191,8 +191,8 @@ PAGE = "https://www.dealer.example/inventory/new-2026-trax/"
 THANKS = "Thank you! We'll be in touch shortly."
 
 
-def post(url, status=200, ct="application/json", rct="application/json", rtype="fetch", lead=True):
-    return NetCall("POST", url, status, rtype, ct, 90, ["email"], lead, resp_content_type=rct)
+def post(url, status=200, ct="application/json", rct="application/json", rtype="fetch", lead=True, values=4):
+    return NetCall("POST", url, status, rtype, ct, 90, ["email"], lead, resp_content_type=rct, lead_values=values)
 
 
 @pytest.mark.parametrize("url,kind,why", [
@@ -205,7 +205,7 @@ def post(url, status=200, ct="application/json", rct="application/json", rtype="
     ("https://api.mix.example/identify", "tracker", "beacon-style endpoint (identify)"),
     ("https://api.mix.example/v2/batch", "tracker", "beacon-style endpoint (batch)"),
     ("https://cdn.vendor.example/track/lead", "tracker", "tracker-looking URL (track)"),
-    ("https://www.dealer.example/api/events/lead", "lead", "first-party json POST"),  # beacon words only count on third-party hosts
+    ("https://www.dealer.example/api/lead/save", "lead", "first-party json POST"),   # beacon words only count on third-party hosts
 ])
 def test_third_party_posts_count_unless_beacon_shaped(url, kind, why):
     assert classify_post(post(url), PAGE) == (kind, why)
@@ -354,3 +354,112 @@ def test_a_normal_inventory_page_never_descends(browser):
         assert not any(a.get("source") == "sub-listing" for a in res.detail["attempts"])
     finally:
         ctx.close()
+
+
+# =============== 4. first-party lead POST rule: no logging/telemetry paths, 3 of our 4 values, or the form's own POST ===============
+import json as _json
+import os as _os
+from leadbot.verify import count_lead_values, logging_path_token, lead_value_count, pick_lead_post
+
+
+@pytest.mark.parametrize("path,tok", [
+    ("/api/LogConsumer/SaveCosnumerEvents", "log"), ("/api/events/lead", "events"), ("/v1/log", "log"), ("/api/telemetry/send", "telemetry"),
+    ("/api/metrics", "metrics"), ("/ConsumerEvents/save", "events"), ("/api/saveconsumerevents", "saveconsumerevents"),
+    ("/api/lead/save/abc", ""), ("/api/loglead/save", ""), ("/api/gateway/dealers/214/crm/forms", ""), ("/form/confirm.htm", ""),
+    ("/api/catalog/lead", ""), ("/api/dialogue/submit", ""),     # "log" inside a word is not a token
+])
+def test_logging_path_token(path, tok):
+    assert logging_path_token(path) == tok
+
+
+def test_first_party_logging_post_is_excluded_even_when_it_carries_all_four_values():
+    c = post("https://www.dealer.example/api/LogConsumer/SaveCosnumerEvents", status=202)
+    assert classify_post(c, PAGE) == ("other", "first-party POST to a logging/telemetry path (log)")
+    v = evaluate(Observation(calls=[c], url_before=PAGE, url_after=PAGE, new_lines=[THANKS], form_after=False))
+    assert "http_post_ok" not in v.signals and v.status == "SUBMITTED_UNCONFIRMED"
+    assert v.evidence["not_counted_posts"] == [{"url": c.url, "status": 202, "kind": "other",
+                                                "why": "first-party POST to a logging/telemetry path (log)"}]
+    assert any("not counted: first-party POST to a logging/telemetry path" in x for x in v.caveats)
+
+
+@pytest.mark.parametrize("values,kind", [(4, "lead"), (3, "lead"), (2, "other"), (1, "other"), (0, "other")])
+def test_first_party_post_needs_three_of_our_four_values(values, kind):
+    c = post("https://www.dealer.example/api/lead/save", values=values)
+    assert classify_post(c, PAGE)[0] == kind
+    if kind == "other":
+        assert classify_post(c, PAGE)[1] == f"first-party POST carries only {values} of our 4 lead values"
+
+
+def test_the_forms_own_post_to_the_page_counts_without_the_value_count():
+    c = post(PAGE, status=404, ct="multipart/form-data; boundary=x", values=0)    # gform: field names are input_1.. so nothing to count
+    assert classify_post(c, PAGE) == ("lead", "first-party multipart POST (the form's own submit)")
+    c2 = post("https://www.dealer.example/inventory/new-2026-other-car/", ct="multipart/form-data; boundary=x", values=0)
+    assert classify_post(c2, PAGE)[0] == "other"       # a POST to a different page is not the form's own
+
+
+def test_recordings_without_a_measured_count_fall_back_to_field_names():
+    c = NetCall("POST", "https://www.dealer.example/api/lead/save", 200, "xhr", "application/json", 90,
+                ["FirstName", "LastName", "EmailAddress", "PhoneNumber", "Vin"], True)
+    assert c.lead_values is None and lead_value_count(c) == 4 and classify_post(c, PAGE)[0] == "lead"
+    c.post_keys = ["EmailAddress", "Vin"]
+    assert lead_value_count(c) == 1 and classify_post(c, PAGE)[0] == "other"
+
+
+@pytest.mark.parametrize("body,n", [
+    ('{"FirstName":"Test","LastName":"Lead","EmailAddress":"test@gmail.com","PhoneNumber":"847-654-3210"}', 4),
+    ("firstName=Test&lastName=Lead&email=test%40gmail.com&phone=%28847%29+654-3210", 4),
+    ('{"name":"Test Lead","email":"test@gmail.com","phone":"8476543210"}', 4),             # full name counts as first and last
+    ('{"Email":"test@gmail.com","Phone":"847-654-3210","Comments":"Test inquiry - please disregard."}', 2),   # message is not a name
+    ('{"FirstName":"Test","LastName":"Lead"}', 2), ("", 0),
+    ('--x\r\nContent-Disposition: form-data; name="a"\r\n\r\nTest\r\n--x\r\nContent-Disposition: form-data; name="b"\r\n\r\nLead\r\n--x--', 2),
+])
+def test_count_lead_values(body, n):
+    assert count_lead_values(body) == n
+
+
+def test_pick_lead_post_prefers_the_dealers_own_post_over_a_third_party_one_for_evidence():
+    own, third = post("https://www.dealer.example/api/lead/save"), post("https://crm.vendor.example/api/leads")
+    o = Observation(calls=[own, third], url_before=PAGE, url_after=PAGE)
+    assert pick_lead_post(o) is own
+    assert pick_lead_post(Observation(calls=[third], url_before=PAGE, url_after=PAGE)) is third
+
+
+RICHFIELD = _os.path.join(_os.path.dirname(__file__), "fixtures", "replays", "richfield.json")
+
+
+def _richfield():
+    fx = _json.load(open(RICHFIELD, encoding="utf-8"))
+    return fx, Observation(calls=[NetCall(**c) for c in fx["calls"]], url_before=fx["url_before"], url_after=fx["url_after"],
+                           new_lines=fx["new_lines"], form_before=fx["form_before"], form_after=fx["form_after"])
+
+
+def test_richfield_replay_excludes_the_consumer_event_log_but_the_real_lead_post_still_counts():
+    fx, o = _richfield()
+    v = evaluate(o)
+    assert v.status == "CONFIRMED" and v.signals == ["http_post_ok", "thanks_text", "form_gone"]
+    assert v.evidence["lead_post"]["url"].endswith("/api/loglead/save") and v.evidence["lead_post"]["counted"] is True   # the real one
+    assert {"url": next(c["url"] for c in fx["calls"] if "LogConsumer" in c["url"]), "status": 202, "kind": "other",
+            "why": "first-party POST to a logging/telemetry path (log)"} in v.evidence["not_counted_posts"]
+    assert "lead POST went to a third-party host (p.api.orb.ee)" in v.caveats
+
+
+def test_richfield_is_unconfirmed_if_the_only_counted_post_was_the_event_log():
+    fx, o = _richfield()
+    keep = [c for c in o.calls if "LogConsumer" in c.url]
+    v = evaluate(Observation(**{**o.__dict__, "calls": keep}))
+    assert "http_post_ok" not in v.signals and v.status == "SUBMITTED_UNCONFIRMED" and v.reason == "UI-only confirmation, no lead POST seen"
+
+
+def test_replay_runs_script_rebuilds_a_run_folder_and_reports_changes(tmp_path):
+    import sys
+    sys.path.insert(0, str(_os.path.dirname(_os.path.dirname(__file__))))
+    from replay_runs import replay
+    fx, o = _richfield()
+    d = tmp_path / "20260101-000000_x.com"
+    d.mkdir()
+    (d / "submit_network.json").write_text(_json.dumps({"calls": fx["calls"]}))
+    (d / "result.json").write_text(_json.dumps({"live": True, "vehicle": {"url": fx["url_before"]}, "input_url": "https://x.com/"}))
+    (d / "verdict.json").write_text(_json.dumps({"status": "CONFIRMED", "reason": "", "signals": ["http_post_ok", "thanks_text", "form_gone"],
+                                                  "evidence": {}, "negatives": {}}))
+    rows = replay(tmp_path)
+    assert len(rows) == 1 and rows[0]["changed"] is False and rows[0]["new_status"] == "CONFIRMED"
