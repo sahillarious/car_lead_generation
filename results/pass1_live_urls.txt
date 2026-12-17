@@ -1,0 +1,5 @@
+# Pass 1 (untuned live): exact URLs from examples/heldout_sites.txt, run in this order
+https://www.shakopeechevrolet.com/
+https://www.sportcitytoyota.com/
+https://www.sandsglendale.com/
+https://www.almcars.com/

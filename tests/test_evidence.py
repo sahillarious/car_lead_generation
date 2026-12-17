@@ -336,7 +336,8 @@ def test_tracker_posts_are_recognised(call, why):
     (post("https://api.leadvendor.example/v2/submit", ct="application/json"), "lead"),                    # third-party, obvious lead API
     (post("https://forms.vendor.example/f/123", ct="multipart/form-data; boundary=x"), "lead"),
     (post("https://www.dealer.example/api/lead", ct="text/plain"), "other"),                            # not form-shaped
-    (post("https://api.heap.example/h", ct="application/json"), "other"),                               # third-party, no lead-API shape
+    (post("https://api.heap.example/h", ct="application/json"), "tracker"),                             # third-party beacon-style endpoint
+    (post("https://api.vendor.example/v2/records", ct="application/json"), "lead"),                     # third-party, form-shaped: counts (Part B)
     (post("https://www.dealer.example/api/lead", lead=False), "other"),                                  # does not carry the lead
 ])
 def test_lead_post_needs_form_shape_and_a_first_party_or_lead_api_destination(call, kind):

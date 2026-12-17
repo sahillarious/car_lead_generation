@@ -13,11 +13,12 @@ Verdict (exactly one):
 Signals (each counts once):
   http_post_ok  a LEAD POST got 2xx, or a 301/302/303 redirect (POST-redirect-GET), and its JSON body does not say
                 success:false / error. A lead POST is a non-GET request that carries our lead data (the test
-                email/phone), is form-shaped (urlencoded, multipart or JSON), goes to the dealer's own domain or to an
-                obvious lead API (lead / inquiry / form / submit / contact / crm / adf / quote in host or path), and is
-                not a tracker (image/* response, 204, a GIF body, a ping/beacon request, or a collect / beacon / pixel /
-                ping / track / analytics / .gif path). Analytics tags often echo the form's values, so "carries the
-                lead" alone is not enough.
+                email/phone), is form-shaped (urlencoded, multipart or JSON) and is not a tracker (image/* response,
+                204, a GIF body, a ping/beacon request, a collect / beacon / pixel / ping / track / analytics / .gif URL;
+                on a third-party host also a beacon-style endpoint such as /v1/t, /events, /identify, /batch). It may go
+                to the dealer's own domain or to a third-party host (often the dealer's CRM); a third-party lead POST is
+                named in the caveats. Analytics tags often echo the form's values, so "carries the lead" alone is not
+                enough.
   thanks_text   NEW text (not on the page before the click) like "thank you / received / we'll contact you".
   thanks_url    the URL changed to a thank-you/confirm/success-style path.
   form_gone     the filled form was on screen before the click and is no longer there.
@@ -109,11 +110,15 @@ class Verdict:
 UI_ONLY_REASON = "UI-only confirmation, no lead POST seen"
 
 # ---------------- which POST is the lead POST (pure) ----------------
-_TRACKER_TOKENS = frozenset({"collect", "beacon", "beacons", "pixel", "pixels", "ping", "track", "tracking", "tracker",
-                             "analytics", "telemetry"})
+_TRACKER_TOKENS = frozenset({"collect", "collector", "beacon", "beacons", "pixel", "pixels", "ping", "track", "tracking",
+                             "tracker", "analytics", "telemetry"})
+# Beacon-style endpoint names, checked on THIRD-PARTY hosts only (a dealer's own paths may legitimately use them).
+_THIRD_PARTY_BEACON_TOKENS = frozenset({"event", "events", "identify", "batch", "capture", "metrics", "stats", "log", "logs",
+                                        "rum", "pageview", "impression", "impressions", "conversion", "conversions", "tr"})
 _IMAGE_PATH_RX = re.compile(r"\.(?:gif|png|jpe?g|webp)$", re.I)
 _LEAD_API_RX = re.compile(r"(?:^|[/._\-])(?:leads?|inquir|enquir|forms?|submit|submission|contact|crm|adf|quote|prospect)", re.I)
-_TOKEN_SPLIT_RX = re.compile(r"[/._\-]+")
+_HOST_SPLIT_RX = re.compile(r"[.\-]+")   # subdomain labels: collect-us-west-2.tealiumiq.com -> collect
+_PATH_SPLIT_RX = re.compile(r"[/.]+")    # path segments only: a vehicle slug like ...-gt-track-pack-... is ONE token
 _SECOND_LEVEL = {"co", "com", "org", "net", "gov", "ac", "edu"}
 
 
@@ -144,12 +149,23 @@ def tracker_reason(c: NetCall) -> str:
     host = (u.hostname or "").lower()
     site = site_of(c.url)
     sub = host[: -len(site)].strip(".") if site and host.endswith(site) else ""
-    hit = next((t for t in _TOKEN_SPLIT_RX.split(sub + "/" + u.path.lower()) if t in _TRACKER_TOKENS), None)
+    hit = next((t for t in _HOST_SPLIT_RX.split(sub) + _PATH_SPLIT_RX.split(u.path.lower()) if t in _TRACKER_TOKENS), None)
     if hit:
         return f"tracker-looking URL ({hit})"
     if _IMAGE_PATH_RX.search(u.path):
         return "image path (" + u.path.rsplit("/", 1)[-1][:30] + ")"
     return ""
+
+
+def _beacon_endpoint(c: NetCall) -> str:
+    """Third-party hosts only: a one- or two-letter final path segment (/v1/t, /v1/i, /h ...) is how analytics SDKs name
+    their beacon endpoints; a lead API names its resource."""
+    u = urlparse(c.url)
+    last = u.path.rstrip("/").rsplit("/", 1)[-1]
+    if 0 < len(last) <= 2:
+        return f"beacon-style endpoint (/{last})"
+    hit = next((t for t in _PATH_SPLIT_RX.split(u.path.lower()) if t in _THIRD_PARTY_BEACON_TOKENS), None)
+    return f"beacon-style endpoint ({hit})" if hit else ""
 
 
 def form_shape(c: NetCall) -> str:
@@ -173,10 +189,13 @@ def classify_post(c: NetCall, page_url: str = "") -> tuple[str, str]:
         return "other", "not form-shaped (" + ((c.content_type or "no content type").split(";")[0] or "?") + ")"
     if page_url and site_of(c.url) and site_of(c.url) == site_of(page_url):
         return "lead", f"first-party {shape} POST"
+    beacon = _beacon_endpoint(c)
+    if beacon:
+        return "tracker", beacon
     u = urlparse(c.url)
     if _LEAD_API_RX.search((u.hostname or "") + u.path):
-        return "lead", f"{shape} POST to a lead API"
-    return "other", "third-party host, not an obvious lead API"
+        return "lead", f"third-party {shape} POST to a lead API"
+    return "lead", f"third-party {shape} POST"   # form-shaped, carries the lead, not a tracker: counts (it may be the CRM)
 
 
 def is_lead_post(c: NetCall, page_url: str = "") -> bool:
@@ -295,6 +314,9 @@ def caveats(o: Observation) -> list[str]:
     trackers = sorted({urlparse(c.url).hostname or "?" for c in o.calls if classify_post(c, o.url_before)[0] == "tracker"})
     if trackers:
         out.append("lead data also seen in tracker beacons, not counted (" + ", ".join(trackers[:3]) + ")")
+    third = sorted({urlparse(c.url).hostname or "?" for c in leads if classify_post(c, o.url_before)[1].startswith("third-party")})
+    if third:
+        out.append("lead POST went to a third-party host (" + ", ".join(third[:3]) + ")")
     others = [c for c in o.calls if classify_post(c, o.url_before)[0] == "other" and c.carries_lead]
     for c in others[:2]:
         out.append(f"a POST carrying lead data was not counted: {classify_post(c, o.url_before)[1]} ({urlparse(c.url).hostname})")

@@ -135,3 +135,18 @@ change the outcome. Decision (as instructed): keep `BLOCKED: CLOUDFLARE`.
 
 _Note: the `runs/` and `runs_ladder/` evidence folders are gitignored and the ladder folder was deleted locally after
 the results were recorded above, so the evidence paths in blockers 1 and 2 no longer exist on disk._
+
+## 6. richfieldbloomingtonhonda.com: zero vehicle links on /inventory/new (2026-12-16, held-out dry run)
+
+Untuned held-out dry run: `FAILED_VDP: NO_VEHICLE_FOUND`, 0 candidates. Read-only investigation: no lazy load to wait for,
+no shadow DOM, no iframe (the only iframe is `about:blank`). The page is an **index of model groups**, not vehicles
+("Results: 304 Vehicles"; tiles such as "72 2027 Honda CR-V Finance starting at $498/Month", no VINs or sticker prices).
+Each tile is an `<a class="vehicle-box">` to `/inventory/new/honda/cr-v?paymenttype=finance&years=2027&instock=true`,
+which the scorer correctly rejects as a filter link, and `CARD_SELECTORS` does not match `vehicle-box`, so the card
+fallback did nothing. One level down, the group's listing has normal VIN links (`/viewdetails/new/<vin>/2027-honda-cr-v-suv`).
+
+Cause: **generic** (an inventory page of model groups, with the vehicles one level down). Generic fix, not site-specific:
+when the inventory page yields no vehicle link, open a sub-listing (a body link to a deeper path under the inventory path,
+or the same path with filter parameters, largest vehicle count first, at most 2 tries) and pick the vehicle there.
+Tests: `tests/test_generic_fixes.py` (pure ranking, end-to-end descent, give-up after 2 empty groups, no descent on a
+normal results page). Result in the second pass: see `results/pass2_after_generic_fixes.md`.

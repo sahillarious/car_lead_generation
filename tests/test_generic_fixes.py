@@ -1,0 +1,295 @@
+"""Part B generic fixes: (1) required-consent checkboxes, (2) third-party lead POSTs, (3) inventory index of model groups.
+Everything runs against local HTML (set_content / context.route); nothing touches the network."""
+import logging
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from leadbot.consent import form_intact
+from leadbot.form import fill_form, judge_checkbox, scan_frames
+from leadbot.verify import NetCall, Observation, classify_post, evaluate
+from leadbot.vehicle import find_vehicle, rank_vehicle_links, sub_listings
+
+LOG = logging.getLogger("t")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def page(browser):
+    pg = browser.new_page(viewport={"width": 1000, "height": 900})
+    yield pg
+    pg.close()
+
+
+# =============== 1. required-consent checkboxes ===============
+def box(**kw):
+    f = {"reqHow": [], "errText": "", "label": "", "labelFull": "", "legend": "", "name": "c"}
+    f.update(kw)
+    return f
+
+
+@pytest.mark.parametrize("f,decision,wording", [
+    (box(reqHow=["required-attribute"], labelFull="I agree to the Terms and Conditions"), "tick", "agree"),
+    (box(reqHow=["aria-required"], labelFull="I acknowledge the Privacy Policy"), "tick", "acknowledge"),
+    (box(reqHow=["aria-required"], labelFull="I understand", legend="Disclaimer:*"), "tick", "understand"),
+    (box(reqHow=[], errText="You must accept the terms", labelFull="I accept the terms"), "tick", "accept"),
+    (box(reqHow=["required-attribute"], labelFull="", legend="Please read our privacy notice"), "tick", "privacy"),
+    (box(reqHow=["required-attribute"], labelFull="Yes, send me special offers"), "required-not-consent", None),
+    (box(reqHow=["required-attribute"], labelFull="Text me updates"), "required-not-consent", None),
+    (box(reqHow=[], labelFull="I agree to receive marketing emails and SMS"), "not-strictly-required", "agree"),   # optional: never
+    (box(reqHow=[], labelFull="Send me offers"), "not-strictly-required", None),
+])
+def test_judge_checkbox(f, decision, wording):
+    d, rec = judge_checkbox(f)
+    assert d == decision and rec["wording"] == wording
+
+
+def test_judge_checkbox_records_how_it_was_judged_required_and_what_else_the_label_mentions():
+    d, rec = judge_checkbox(box(reqHow=["aria-required"], errText="This field is required",
+                                labelFull='By checking "I Agree", I agree to receive communications, including text messages'))
+    assert d == "tick"
+    assert rec["required_by"] == ["aria-required", "validation-error: This field is required"]
+    assert {"communications", "text messages"} <= set(rec["also_mentions"])
+
+
+BASE = """<form><input name="firstName"><input name="lastName"><input type="email" name="email"><input type="tel" name="phone">%s
+ <button type="submit">Send</button></form>"""
+
+
+def fill(page, extra):
+    page.set_content(BASE % extra)
+    form = scan_frames(page)[0]
+    res = fill_form(page, form, None, LOG)
+    form.update(filled=res["filled"], consent_ticked=res["consent_ticked"])
+    return form, res
+
+
+def test_aria_required_consent_box_is_ticked(page):
+    form, res = fill(page, '<input type="checkbox" id="t" aria-required="true"><label for="t">I acknowledge the privacy policy</label>')
+    assert res["required_skipped"] == [] and page.locator("#t").is_checked()
+    t = res["consent_ticked"][0]
+    assert t["required_by"] == ["aria-required"] and t["wording"] == "acknowledge" and t["checked"] is True
+    assert "I acknowledge the privacy policy" in t["label"]
+
+
+def test_box_named_in_a_visible_validation_error_is_ticked(page):
+    form, res = fill(page, '<input type="checkbox" id="t" aria-describedby="e"><label for="t">I agree to the terms</label>'
+                           '<div id="e" class="error">You must agree to the terms</div>')
+    assert page.locator("#t").is_checked()
+    assert res["consent_ticked"][0]["required_by"] == ["validation-error: You must agree to the terms"]
+
+
+def test_hidden_validation_error_does_not_make_a_box_required(page):
+    form, res = fill(page, '<input type="checkbox" id="t" aria-describedby="e"><label for="t">I agree to the terms</label>'
+                           '<div id="e" class="error" style="display:none">You must agree to the terms</div>')
+    assert not page.locator("#t").is_checked() and res["consent_ticked"] == [] and res["required_skipped"] == []
+
+
+def test_optional_marketing_and_sms_boxes_are_never_ticked(page):
+    form, res = fill(page, '<label><input type="checkbox" name="sms"> I agree to receive SMS offers</label>'
+                           '<label><input type="checkbox" name="news"> Send me the newsletter</label>')
+    assert res["consent_ticked"] == [] and res["required_skipped"] == []
+    assert not page.locator("[name=sms]").is_checked() and not page.locator("[name=news]").is_checked()
+
+
+def test_required_box_without_consent_wording_is_not_ticked_and_blocks(page):
+    form, res = fill(page, '<label><input type="checkbox" name="offers" aria-required="true"> Yes, send me special offers</label>')
+    assert [r["reason"] for r in res["required_skipped"]] == ["required-checkbox-not-consent-wording"]
+    assert res["required_skipped"][0]["required_by"] == ["aria-required"] and not page.locator("[name=offers]").is_checked()
+
+
+def test_loosely_required_box_asterisk_only_is_not_ticked_and_still_blocks(page):
+    form, res = fill(page, '<label class="required"><input type="checkbox" name="t"> I agree to the terms *</label>')
+    assert not page.locator("[name=t]").is_checked()
+    assert [r["reason"] for r in res["required_skipped"]] == ["required-checkbox-not-fillable"]
+
+
+@pytest.mark.parametrize("style", ["display:none", "position:absolute;left:-9999px", "opacity:0;position:absolute"])
+def test_hidden_or_offscreen_required_consent_box_is_never_ticked(page, style):
+    form, res = fill(page, f'<label>I agree to the terms<input type="checkbox" name="t" required style="{style}"></label>')
+    assert not page.locator("[name=t]").is_checked() and res["consent_ticked"] == []
+    assert [r["reason"] for r in res["required_skipped"]] == ["required-checkbox-not-fillable"]
+
+
+def test_form_intact_notices_a_ticked_box_that_was_unticked(page):
+    form, res = fill(page, '<label><input type="checkbox" name="t" required> I agree to the terms</label>')
+    assert form_intact(form) == (True, "intact")
+    page.evaluate("document.querySelector('[name=t]').checked = false")
+    assert form_intact(form) == (False, "a ticked required consent box was unticked")
+
+
+# =============== 2. third-party lead POSTs ===============
+PAGE = "https://www.dealer.example/inventory/new-2026-trax/"
+THANKS = "Thank you! We'll be in touch shortly."
+
+
+def post(url, status=200, ct="application/json", rct="application/json", rtype="fetch", lead=True):
+    return NetCall("POST", url, status, rtype, ct, 90, ["email"], lead, resp_content_type=rct)
+
+
+@pytest.mark.parametrize("url,kind,why", [
+    ("https://crm.vendor.example/api/v1/dealers/42/inquiries", "lead", "third-party json POST to a lead API"),
+    ("https://p.api.orb.ee/leads/submit", "lead", "third-party json POST to a lead API"),
+    ("https://api.vendor.example/v2/records", "lead", "third-party json POST"),     # form-shaped, carries the lead, not a tracker
+    ("https://api.heap.example/h", "tracker", "beacon-style endpoint (/h)"),
+    ("https://api.segment.example/v1/t", "tracker", "beacon-style endpoint (/t)"),
+    ("https://rum.vendor.example/v1/events", "tracker", "beacon-style endpoint (events)"),
+    ("https://api.mix.example/identify", "tracker", "beacon-style endpoint (identify)"),
+    ("https://api.mix.example/v2/batch", "tracker", "beacon-style endpoint (batch)"),
+    ("https://cdn.vendor.example/track/lead", "tracker", "tracker-looking URL (track)"),
+    ("https://www.dealer.example/api/events/lead", "lead", "first-party json POST"),  # beacon words only count on third-party hosts
+])
+def test_third_party_posts_count_unless_beacon_shaped(url, kind, why):
+    assert classify_post(post(url), PAGE) == (kind, why)
+
+
+def test_a_vehicle_slug_containing_tracker_words_is_still_first_party_lead():
+    c = post("https://www.dealer.example/new-2026-mustang-gt-track-pack-1FA6P8CF0T5100001/", ct="multipart/form-data; boundary=x")
+    assert classify_post(c, PAGE) == ("lead", "first-party multipart POST")
+
+
+@pytest.mark.parametrize("status,counted", [(200, True), (201, True), (202, True), (301, True), (302, True), (303, True),
+                                            (400, False), (404, False), (500, False)])
+def test_third_party_lead_post_status_rule(status, counted):
+    c = post("https://crm.vendor.example/api/leads", status=status)
+    v = evaluate(Observation(calls=[c], url_before=PAGE, url_after=PAGE, new_lines=[THANKS], form_after=False))
+    assert ("http_post_ok" in v.signals) is counted
+    if counted:
+        assert v.status == "CONFIRMED" and v.evidence["lead_post"]["url"] == c.url
+        assert "lead POST went to a third-party host (crm.vendor.example)" in v.caveats
+
+
+def test_third_party_post_with_an_image_response_is_a_tracker():
+    c = post("https://crm.vendor.example/api/leads", rct="image/gif")
+    v = evaluate(Observation(calls=[c], url_before=PAGE, url_after=PAGE, new_lines=[THANKS], form_after=False))
+    assert "http_post_ok" not in v.signals and v.status == "SUBMITTED_UNCONFIRMED"
+
+
+def test_third_party_beacon_alone_never_confirms():
+    c = post("https://api.mix.example/v1/events")
+    v = evaluate(Observation(calls=[c], url_before=PAGE, url_after=PAGE, new_lines=[THANKS], form_after=False))
+    assert v.status == "SUBMITTED_UNCONFIRMED" and v.evidence["not_counted_posts"][0]["kind"] == "tracker"
+
+
+def test_a_counted_third_party_post_alone_is_still_one_signal_not_confirmed():
+    c = post("https://crm.vendor.example/api/leads")
+    v = evaluate(Observation(calls=[c], url_before=PAGE, url_after=PAGE, new_lines=[], form_after=True))
+    assert v.signals == ["http_post_ok"] and v.status != "CONFIRMED"
+
+
+# =============== 3. inventory index of model groups ===============
+VIN = "2HKRS4H41VH404371"
+
+
+def item(href, text="", region="body", shown=True, card=""):
+    return {"href": href, "text": text, "region": region, "shown": shown, "cardText": card}
+
+
+INV = "https://www.dealer.example/inventory/new"
+TILES = [
+    item("https://www.dealer.example/inventory/new/honda/hr-v?paymenttype=finance&years=2027&instock=true", "12 2027 Honda HR-V Finance starting at $398/Month"),
+    item("https://www.dealer.example/inventory/new/honda/cr-v?paymenttype=finance&years=2027&instock=true", "72 2027 Honda CR-V Finance starting at $498/Month"),
+    item("https://www.dealer.example/inventory/new?model=Pilot&year=2026", "2026 Honda Pilot"),
+    item("https://www.dealer.example/inventory/new/honda/civic?years=2027", "9 2027 Honda Civic", region="nav"),
+    item("https://www.dealer.example/inventory/new/finance-specials?years=2027", "2027 offers"),
+    item("https://www.dealer.example/inventory/new/honda/accord?years=2027", "40 2027 Honda Accord", shown=False),
+    item("https://other.example/inventory/new/honda/cr-v?years=2027", "99 2027 Honda CR-V"),
+    item("https://www.dealer.example/inventory/new?page=2", "2"),
+    item("https://www.dealer.example/service/", "Service"),
+]
+
+
+def test_model_group_tiles_are_not_vehicle_links_but_are_sub_listings():
+    assert rank_vehicle_links(TILES, INV) == []
+    subs = sub_listings(TILES, INV)
+    assert [(s["url"].split("dealer.example")[1].split("?")[0], s["vehicle_count"]) for s in subs] == [
+        ("/inventory/new/honda/cr-v", 72), ("/inventory/new/honda/hr-v", 12), ("/inventory/new", 0)]
+
+
+def test_vehicle_links_with_a_vin_are_never_sub_listings():
+    subs = sub_listings([item(f"https://www.dealer.example/inventory/new/{VIN}?years=2027", "2027 Honda CR-V")], INV)
+    assert subs == []
+
+
+SITE = {
+    "/inventory/new": "<html><title>New Inventory</title><body><h1>Results: 84 Vehicles</h1>"
+                      '<a class="vehicle-box" href="/inventory/new/honda/hr-v?paymenttype=finance&years=2027">12 2027 Honda HR-V Finance starting at $398/Month</a>'
+                      '<a class="vehicle-box" href="/inventory/new/honda/cr-v?paymenttype=finance&years=2027">72 2027 Honda CR-V Finance starting at $498/Month</a>'
+                      "</body></html>",
+    "/inventory/new/honda/cr-v": "<html><title>New CR-V</title><body><h1>72 New Honda CR-V</h1>"
+                                 f'<div class="vehicle-card"><a href="/viewdetails/new/{VIN.lower()}/2027-honda-cr-v-suv?type=finance">2027 Honda CR-V EX</a><p>$36,450</p></div>'
+                                 "</body></html>",
+    f"/viewdetails/new/{VIN.lower()}/2027-honda-cr-v-suv": f"<html><title>2027 Honda CR-V EX</title><body><h1>2027 Honda CR-V EX</h1><p>VIN {VIN}</p><p>$36,450</p></body></html>",
+}
+
+
+class StubEv:
+    log = LOG
+
+    def screenshot(self, page, name):
+        return None
+
+
+def routed(browser, site):
+    ctx = browser.new_context(viewport={"width": 1200, "height": 900})
+    seen = []
+
+    def handler(route):
+        path = route.request.url.split("dealer.test")[1].split("?")[0]
+        seen.append(path)
+        body = site.get(path)
+        route.fulfill(status=200 if body else 404, content_type="text/html", body=body or "<h1>nf</h1>")
+    ctx.route("http://dealer.test/**", handler)
+    return ctx, ctx.new_page(), seen
+
+
+def test_find_vehicle_descends_one_level_from_a_model_group_index(browser):
+    ctx, pg, seen = routed(browser, SITE)
+    try:
+        pg.goto("http://dealer.test/inventory/new")
+        res = find_vehicle(pg, "http://dealer.test/inventory/new", StubEv())
+        assert res.ok and res.reason == "OK_LINK"
+        v = res.detail["vehicle"]
+        assert v["vin"] == VIN and "via-sub-listing" in v["heuristics"] and "path:vehicle-details" in v["heuristics"]
+        sub = res.detail["attempts"][0]
+        assert sub["source"] == "sub-listing" and sub["vehicle_count"] == 72 and "/honda/cr-v" in sub["url"] and sub["rejected"] is None
+        assert "/inventory/new/honda/hr-v" not in seen   # the bigger group was tried first and had vehicles
+    finally:
+        ctx.close()
+
+
+def test_find_vehicle_gives_up_after_two_empty_sub_listings(browser):
+    site = dict(SITE)
+    site["/inventory/new"] = SITE["/inventory/new"].replace("</body>",
+        '<a class="vehicle-box" href="/inventory/new/honda/pilot?years=2026">5 2026 Honda Pilot</a></body>')
+    site["/inventory/new/honda/cr-v"] = "<html><body><h1>No matches</h1></body></html>"
+    site["/inventory/new/honda/hr-v"] = "<html><body><h1>No matches</h1></body></html>"
+    ctx, pg, seen = routed(browser, site)
+    try:
+        pg.goto("http://dealer.test/inventory/new")
+        res = find_vehicle(pg, "http://dealer.test/inventory/new", StubEv())
+        assert not res.ok and res.reason == "NO_VEHICLE_FOUND"
+        subs = [a for a in res.detail["attempts"] if a.get("source") == "sub-listing"]
+        assert len(subs) == 2 and all(a["rejected"] == "no-vehicle-links" for a in subs)
+        assert "/inventory/new/honda/pilot" not in seen   # at most two tries
+    finally:
+        ctx.close()
+
+
+def test_a_normal_inventory_page_never_descends(browser):
+    site = {"/inventory/new": SITE["/inventory/new/honda/cr-v"], **{k: v for k, v in SITE.items() if k.startswith("/viewdetails")}}
+    ctx, pg, seen = routed(browser, site)
+    try:
+        pg.goto("http://dealer.test/inventory/new")
+        res = find_vehicle(pg, "http://dealer.test/inventory/new", StubEv())
+        assert res.ok and "via-sub-listing" not in res.detail["vehicle"]["heuristics"]
+        assert not any(a.get("source") == "sub-listing" for a in res.detail["attempts"])
+    finally:
+        ctx.close()

@@ -110,6 +110,20 @@ _SCAN_JS = """() => {
     if (!t.trim() && el.parentElement) { const l = el.parentElement.querySelector('label'); if (l) t = l.innerText; }
     return t.trim().slice(0, 80);
   };
+  const ERR = /required|must (?:be )?(?:check|accept|agree|tick|select)|please (?:check|accept|agree|confirm|tick|select)|you (?:must|need to)|cannot be blank|is invalid/i;
+  const ERR_SEL = '[role=alert], [aria-live], [class*=error], [class*=invalid], [class*=validation]';
+  const errFor = el => {   // a VISIBLE validation message that names this box: linked to it, next to it, or quoting its label
+    const ids = ((el.getAttribute('aria-describedby') || '') + ' ' + (el.getAttribute('aria-errormessage') || '')).split(/\\s+/).filter(Boolean);
+    const near = ids.map(i => document.getElementById(i)).filter(Boolean);
+    const box = el.closest('fieldset, li') || (el.parentElement && el.parentElement.parentElement);
+    if (box) near.push(...box.querySelectorAll(ERR_SEL));
+    for (const c of near) { const t = (c.innerText || '').trim(); if (t && t.length < 200 && ERR.test(t) && state(c) === 'ok') return t.slice(0, 120); }
+    const lab = label(el).slice(0, 30).toLowerCase();
+    if (lab.length >= 8) for (const c of (el.form || document.body).querySelectorAll(ERR_SEL)) {
+      const t = (c.innerText || '').trim(); if (t && t.length < 300 && ERR.test(t) && t.toLowerCase().includes(lab) && state(c) === 'ok') return t.slice(0, 120); }
+    return '';
+  };
+  const legendFor = el => { const fs = el.closest('fieldset'); const lg = fs && fs.querySelector('legend'); return lg ? lg.innerText.trim().slice(0, 120) : ''; };
   const groups = new Map(); let idx = 0;
   const forms = [...document.forms];
   for (const el of document.querySelectorAll('input, select, textarea')) {
@@ -131,6 +145,8 @@ _SCAN_JS = """() => {
       required: el.required || el.getAttribute('aria-required') === 'true' || /\\*/.test(label(el)) || /required/i.test(cls),
       value: el.value || '', checked: !!el.checked, reqAttr: !!(el.required || el.getAttribute('aria-required') === 'true'), state: state(el), cls: cls.slice(0, 60), tabindex: el.getAttribute('tabindex'),
       maxlength: el.maxLength > 0 ? el.maxLength : null,
+      ...(type === 'checkbox' ? {reqHow: [el.required ? 'required-attribute' : '', el.getAttribute('aria-required') === 'true' ? 'aria-required' : ''].filter(Boolean),
+          errText: errFor(el), legend: legendFor(el), labelFull: label(el) ? [...(el.labels || [])].map(l => l.innerText).join(' ').trim().slice(0, 200) || label(el) : ''} : {}),
     });
   }
   return [...groups.values()];
@@ -360,6 +376,34 @@ def find_form(page: Page, log: Any, late_wait_s: float = LATE_WAIT_S) -> dict:
     return out(None, popups=n_pop)
 
 
+# Required-consent checkboxes. A box is ticked only when it is REQUIRED (required attribute, aria-required, or named in a
+# visible validation error) AND its wording is consent / terms / privacy / acknowledgement. Optional boxes are never ticked,
+# whatever they say (marketing, SMS, newsletters...). A box that only looks required (an asterisk, a class name) is not ticked
+# and still blocks the form, as before.
+CONSENT_WORDING = re.compile(r"\b(agree\w*|consent\w*|terms|conditions|privacy|acknowledg\w*|understand\w*|have read|accept)\b", re.I)
+COMMS_WORDING = re.compile(r"\b(sms|text messages?|texts?|marketing|promotion\w*|newsletters?|offers?|communications?|e-?mails?|calls?|"
+                           r"autodial\w*|mobile|contacted)\b", re.I)
+
+
+def judge_checkbox(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """-> (decision, record). decision: 'tick' | 'required-not-consent' | 'not-strictly-required'. The record says what the
+    box said and how it was judged required (evidence for result.json / form_info)."""
+    required_by = list(f.get("reqHow") or [])
+    if f.get("errText"):
+        required_by.append(f"validation-error: {f['errText']}")
+    label = f.get("labelFull") or f.get("label") or ""
+    legend = f.get("legend") or ""
+    m = CONSENT_WORDING.search(label) or CONSENT_WORDING.search(legend)
+    rec = {"label": (label or legend or f.get("name") or "")[:200], "legend": legend[:120], "required_by": required_by,
+           "wording": m.group(0).lower() if m else None,
+           "also_mentions": sorted({w.lower() for w in COMMS_WORDING.findall(label + " " + legend)})[:8]}
+    if not required_by:
+        return "not-strictly-required", rec
+    if not m:
+        return "required-not-consent", rec
+    return "tick", rec
+
+
 def _desc(f: dict) -> str:
     return f["label"] or f["placeholder"] or f["name"] or f["id"] or f["aria"] or f["type"]
 
@@ -371,15 +415,28 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
     want = dict(LEAD)
     fields = form["group"]["fields"]
     has_split = any(f["role"] == "first_name" and f["state"] == "ok" for f in fields)
-    # Required checkboxes/radios are never ticked by us: report them as required-but-unfillable.
+    # Checkboxes: a visible, REQUIRED box with consent/terms/privacy/acknowledgement wording is ticked (judge_checkbox); every
+    # other required box is reported as required-but-unfillable. Hidden/off-screen boxes are never touched. Radios: never.
     radios: dict[str, list[dict]] = {}
+    to_tick: list[tuple[dict, dict]] = []
     for f in fields:
         if f["honeypot"] or f["role"] not in ("checkbox", "radio"):
             continue
         base = {"role": f["role"], "field": _desc(f)[:50], "name": f["name"] or f["id"]}
         if f["role"] == "radio":
             radios.setdefault(f["name"] or f["id"], []).append(f)
-        elif not f["checked"] and (f["required"] if f["state"] == "ok" else f["reqAttr"]):
+            continue
+        if f["checked"]:
+            continue
+        if f["state"] == "ok":
+            decision, rec = judge_checkbox(f)
+            if decision == "tick":
+                to_tick.append((f, rec))
+            elif decision == "required-not-consent":
+                required_skipped.append({**base, "reason": "required-checkbox-not-consent-wording", "required_by": rec["required_by"]})
+            elif f["required"]:  # looks required (asterisk/class) but not by the strict rule: not ticked, still blocks
+                required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
+        elif f["reqAttr"]:
             required_skipped.append({**base, "reason": "required-checkbox-not-fillable"})
     for name, grp in radios.items():
         pre = [g for g in grp if g["checked"]]
@@ -397,7 +454,7 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
                 required_skipped.append({**info, "reason": reason})
 
         if role in ("checkbox", "radio"):
-            if f["state"] == "ok" and not f["honeypot"]:
+            if f["state"] == "ok" and not f["honeypot"] and not any(t is f for t, _ in to_tick):
                 skipped.append({**info, "reason": f"not-filled-{role}", "required": f["required"]})
             continue
         if f["state"] != "ok":
@@ -450,7 +507,24 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
         log.info("form: %s -> %r readback=%r ok=%s", role, value, back, ok)
         if not ok:
             required_skipped.append({**info, "reason": "readback-mismatch"})
-    return {"filled": filled, "skipped": skipped, "required_skipped": required_skipped}
+    ticked = []
+    for f, rec in to_tick:  # after the text fields, as a person would
+        info = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"], "idx": f["idx"]}
+        rec.update(name=info["name"], idx=f["idx"], checked=False)
+        loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
+        if not ensure_clickable(page, loc, log):
+            rec["error"] = "not-clickable-covered"
+        else:
+            try:
+                loc.check(timeout=3000)
+                rec["checked"] = loc.is_checked(timeout=2000)
+            except Exception as e:
+                rec["error"] = type(e).__name__
+        ticked.append(rec)
+        log.info("form: required %s box %r (required by %s) ticked=%s", rec["wording"], rec["label"][:70], rec["required_by"], rec["checked"])
+        if not rec["checked"]:
+            required_skipped.append({**info, "reason": "required-consent-box-not-ticked", "required_by": rec["required_by"]})
+    return {"filled": filled, "skipped": skipped, "required_skipped": required_skipped, "consent_ticked": ticked}
 
 
 def _same(role: str, want: str, got: str) -> bool:
@@ -601,7 +675,7 @@ def find_and_fill(page: Page, ev, dealer_zip: str | None, vehicle: dict | None =
     mode = form_mode(form, page)
     captcha = sorted({k for fr in page.frames for k in ("recaptcha", "hcaptcha", "turnstile") if k in fr.url.lower()})
     res = fill_form(page, form, dealer_zip, log)
-    form["filled"], form["dealer_zip"] = res["filled"], dealer_zip  # lets the live path verify / redo the fill after a banner
+    form["filled"], form["dealer_zip"], form["consent_ticked"] = res["filled"], dealer_zip, res["consent_ticked"]  # lets the live path verify / redo the fill after a banner
     if keep is not None:  # the live path needs the live frame/group objects (not JSON-serialisable)
         keep["form"] = form
     detail = {**describe_form(form, vehicle), "mode": mode, "trigger": form["trigger"], "frame_url": form["frame"].url[:120], "form_id": form["group"]["id"],

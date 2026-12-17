@@ -213,6 +213,14 @@ def form_intact(form: dict) -> tuple[bool, str]:
             return False, f"{f['role']} field is gone"
         if not _same(f["role"], f["value"], got):
             return False, f"{f['role']} value was lost"
+    for t in form.get("consent_ticked", []):
+        if not t.get("checked"):
+            continue
+        try:
+            if not form["frame"].locator(f'[data-leadbot-idx="{t["idx"]}"]').first.is_checked(timeout=1500):
+                return False, "a ticked required consent box was unticked"
+        except Exception:
+            return False, "a ticked required consent box is gone"
     return True, "intact"
 
 
@@ -234,6 +242,6 @@ def ensure_form_intact(page: Page, form: dict, log: Any) -> tuple[bool, str]:
     if res["required_skipped"] or not all(x["ok"] for x in res["filled"]):
         return False, f"{why}; re-fill failed ({[x['reason'] for x in res['required_skipped']][:2] or 'readback mismatch'})"
     form.clear()
-    form.update({**new, "filled": res["filled"], "dealer_zip": zip_})
+    form.update({**new, "filled": res["filled"], "dealer_zip": zip_, "consent_ticked": res["consent_ticked"]})
     log.info("consent-banner: form re-opened and re-filled")
     return True, "reopened+refilled"

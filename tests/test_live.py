@@ -21,7 +21,7 @@ HOME_HTML = '<html><title>Mock Chevrolet</title><body><nav><a href="/new-invento
 INV_HTML = f'<html><title>New Inventory</title><body><h1>New Vehicles</h1><div class="vehicle-card"><a href="/new/2026-Chevrolet-Trax-Activ-{VIN}/">2026 Chevrolet Trax Activ</a><p>$24,990</p></div></body></html>'
 
 FORM_BODY = """<form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
- <input name="firstName"><input name="lastName"><input type="email" name="email"><input type="tel" name="phone">
+ <input name="firstName"><input name="lastName"><input type="email" name="email"><input type="tel" name="phone">%(extra)s
  <button type="submit">Check Availability</button></form><div id="msg"></div>
  <script>
  const mode = '%(mode)s', f = document.getElementById('f'), msg = document.getElementById('msg');
@@ -39,10 +39,10 @@ FORM_BODY = """<form id="f"><h3>Check Availability for 2026 Chevrolet Trax</h3>
  };</script>"""
 
 
-def vdp_html(mode, framed):
+def vdp_html(mode, framed, extra=""):
     form = (f'<iframe src="/lead-frame?mode={mode}" style="width:480px;height:380px;border:0"></iframe>' if framed else
             f'<button onclick="document.getElementById(\'m\').style.display=\'block\'">Check Availability</button>'
-            f'<div id="m" style="display:none;position:fixed;inset:40px;background:#fff;z-index:50">{FORM_BODY % {"mode": mode}}</div>')
+            f'<div id="m" style="display:none;position:fixed;inset:40px;background:#fff;z-index:50">{FORM_BODY % {"mode": mode, "extra": extra}}</div>')
     return (f'<html><title>2026 Chevrolet Trax</title><body><h1>2026 Chevrolet Trax Activ</h1><p>$24,990</p>'
             f'<p>VIN {VIN}</p>{form}</body></html>')
 
@@ -67,9 +67,9 @@ def mock(tmp_path, monkeypatch):
         page = {"/": HOME_HTML, "/new-inventory/": INV_HTML,
                 "/thank-you-for-your-interest/": "<html><body><h1>Thank You For Your Interest</h1></body></html>"}.get(u.path)
         if u.path.startswith("/new/"):
-            page = vdp_html(state["mode"], state["framed"])
+            page = vdp_html(state["mode"], state["framed"], state.get("form_extra", ""))
         elif u.path == "/lead-frame":
-            page = f"<html><body>{FORM_BODY % {'mode': parse_qs(u.query)['mode'][0]}}</body></html>"
+            page = f"<html><body>{FORM_BODY % {'mode': parse_qs(u.query)['mode'][0], 'extra': state.get('form_extra', '')}}</body></html>"
         elif "recaptcha" in u.path:
             page = "<html>challenge</html>"
         route.fulfill(status=200 if page else 404, content_type="text/html", body=page or "nf")
@@ -113,6 +113,32 @@ def test_live_confirmed_end_to_end_and_ledger_written_before_the_click(mock):
     assert "test@gmail.com" not in net and "847" not in net and "firstName" in net  # names only, never values
     r = result_json(d)
     assert r["verdict"]["status"] == "CONFIRMED" and [s["stage"] for s in r["stages"]][-2:] == ["SUBMIT", "VERIFY"]
+
+
+def test_required_consent_box_is_ticked_recorded_and_the_form_submits(mock):
+    # HTML validation would stop the submit if the required box were left unticked; the optional SMS box stays unticked
+    mock["form_extra"] = ('<label><input type="checkbox" name="terms" required> I agree to the Terms and Privacy Policy</label>'
+                          '<label><input type="checkbox" name="sms"> Text me special offers</label>')
+    res, d = mock["run"]()
+    assert res.status == "CONFIRMED" and mock["posts"] == 1
+    r = result_json(d)
+    ticked = r["form_info"]["consent_ticked"]
+    assert [t["name"] for t in ticked] == ["terms"] and ticked[0]["checked"] is True
+    assert ticked[0]["required_by"] == ["required-attribute"] and ticked[0]["wording"] == "agree"
+    assert "I agree to the Terms and Privacy Policy" in ticked[0]["label"]
+    fill = next(s for s in r["stages"] if s["stage"] == "FORM")["detail"]
+    assert fill["consent_ticked"] == ticked
+    assert any(s["name"] == "sms" and s["reason"] == "not-filled-checkbox" for s in fill["skipped"])
+
+
+def test_required_non_consent_box_blocks_the_submit(mock):
+    mock["form_extra"] = '<label><input type="checkbox" name="offers" required> Yes, send me special offers</label>'
+    res, d = mock["run"]()
+    assert res.status == "FAILED_FORM" and mock["posts"] == 0      # never submitted
+    r = result_json(d)
+    assert r["form_info"]["consent_ticked"] == []
+    fill = next(s for s in r["stages"] if s["stage"] == "FORM")["detail"]
+    assert [x["reason"] for x in fill["required_skipped"]] == ["required-checkbox-not-consent-wording"]
 
 
 def test_form_heading_vehicle_title_and_kind_recorded(mock):

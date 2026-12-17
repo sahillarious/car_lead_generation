@@ -161,7 +161,7 @@ def run(url: str, live: bool, headed: bool, channel: str | None, out: Path,
         cur["stage"] = "FORM"
         keep: dict = {}
         frm = form.find_and_fill(page, ev, res.dealer_zip, res.vehicle, keep)
-        res.form_info = {k: frm.detail[k] for k in ("form_heading", "vehicle_title_near_form", "page_vehicle_title", "form_kind", "tie_evidence") if k in frm.detail}
+        res.form_info = {k: frm.detail[k] for k in ("form_heading", "vehicle_title_near_form", "page_vehicle_title", "form_kind", "tie_evidence", "consent_ticked") if k in frm.detail}
         if not step(frm):
             return
         if not live:

@@ -1,0 +1,7 @@
+# Second pass (after generic fixes): DRY RUN only. Three checkbox sites, Richfield, and two not seen before.
+https://www.rudyluthertoyota.com/
+https://www.hennessyauto.com/
+https://www.fairoaksford.com/
+https://www.richfieldbloomingtonhonda.com/
+https://www.gybuickgmc.com/
+https://www.gustmanofkaukauna.com/

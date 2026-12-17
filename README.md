@@ -75,13 +75,31 @@ Verdict rule (a tightening): `CONFIRMED` needs 2+ signals **and at least one tha
 settle window (1.5 s once CONFIRMED shows; up to 6 s for a UI-only result to see whether the POST arrives), still inside the
 poll budget and watchdog, and is computed from every signal seen, so `verdict.json` agrees with itself.
 
-What counts as the lead POST (evidence quality, not a looser rule): analytics tags often echo the form's values, so
-"carries our email/phone" is not enough. The POST must also be form-shaped (urlencoded, multipart or JSON), go to the
-dealer's own domain or an obvious lead API (lead / inquiry / form / submit / contact / crm / adf / quote in the host or
-path), and not look like a tracker (an `image/*` response, a 204, a GIF body, a ping/beacon request, or a collect / beacon
-/ pixel / ping / track / analytics / `.gif` URL). `evidence.lead_post` names that POST and its status even when it
+What counts as the lead POST: analytics tags often echo the form's values, so "carries our email/phone" is not enough.
+The POST must also be form-shaped (urlencoded, multipart or JSON) and not look like a tracker (an `image/*` response, a
+204, a GIF body, a ping/beacon request, or a collect / beacon / pixel / ping / track / analytics / `.gif` URL). It may go
+to the dealer's own domain or to a **third-party host** (often the dealer's CRM or lead vendor); on a third-party host it
+must also not be a beacon-style endpoint (a one- or two-letter last path segment such as `/v1/t`, or event(s) / identify
+/ batch / capture / metrics / log / pageview / conversion in the path), and a counted third-party POST adds the caveat
+"lead POST went to a third-party host (...)". It still counts only with 2xx or 301/302/303, and `CONFIRMED` still needs
+two or more signals, one of them not page UI. `evidence.lead_post` names that POST and its status even when it
 failed (a 404 is recorded, not hidden); `evidence.not_counted_posts` lists the lead-carrying POSTs that were set aside
 and why. `verdict.json` also carries `caveats`: plain-language notes such as "form POST returned 404" or "lead POST not
 observed, page navigated away". Caveats are evidence only and never change the verdict.
+
+Required checkboxes: a visible checkbox is ticked only if it is **required** (the `required` attribute,
+`aria-required="true"`, or named in a visible validation message linked to or next to it) **and** its wording is consent,
+terms, privacy or acknowledgement (agree / consent / terms / conditions / privacy / acknowledge / understand / have read /
+accept). Optional boxes (marketing, SMS, newsletters) are never ticked; a required box with other wording is not ticked
+and the run stops at FORM; a hidden or off-screen box is never touched. Every ticked box is recorded in `form_info` and the
+FORM stage detail as `consent_ticked`: its label, legend, `required_by` (how it was judged required), the consent word
+matched, and `also_mentions` (communications / SMS / marketing words in the same label, so a consent that also covers
+texts is visible). Before the submit click the box must still be ticked, like the filled values.
+
+Inventory index pages: some sites' new-inventory page lists model groups ("72 2027 Honda CR-V ...") rather than vehicles;
+those tiles are filter links, so the page has no vehicle link. When that happens the VDP stage opens one group (a body link
+to a deeper path under the inventory path, or the same path with filter parameters; tiles with the largest vehicle count
+first, at most 2 tries) and picks the vehicle there. Attempts are recorded with `source: sub-listing`, and the chosen
+vehicle's heuristics include `via-sub-listing`.
 
 Final statuses: `CONFIRMED`, `SUBMITTED_UNCONFIRMED`, `BLOCKED`, `FAILED_<stage>`, `TIMEOUT`, `DRY_RUN_OK`.
