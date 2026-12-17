@@ -29,18 +29,30 @@ NOT_SUBMIT_RX = re.compile(r"close|cancel|reset|clear|back|previous|prev\b|searc
 
 _CANDS_JS = """(idx) => {
   const first = document.querySelector(`[data-leadbot-idx="${idx}"]`); if (!first) return [];
-  let root = first.form;
-  if (!root) { root = first.parentElement; for (let i = 0; i < 8 && root && !root.querySelector('button, input[type=submit], [role=button]'); i++) root = root.parentElement; }
-  if (!root) return [];
   document.querySelectorAll('[data-leadbot-submit]').forEach(e => e.removeAttribute('data-leadbot-submit'));
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
-  const out = [];
-  for (const b of root.querySelectorAll('button, input[type=submit], input[type=button], input[type=image], [role=button]')) {
-    if (!vis(b)) continue;
+  const SEL = 'button, input[type=submit], input[type=button], input[type=image], [role=button]';
+  const out = [], seen = new Set();
+  const add = (b, stage) => {
+    if (seen.has(b) || !vis(b)) return; seen.add(b);
     const isSubmit = (b.tagName === 'BUTTON' || b.tagName === 'INPUT') && b.type === 'submit';
     b.setAttribute('data-leadbot-submit', out.length);
-    out.push({n: out.length, text: (b.innerText || b.value || b.getAttribute('aria-label') || '').trim().slice(0, 50), submit: isSubmit, disabled: !!b.disabled});
+    out.push({n: out.length, text: (b.innerText || b.value || b.getAttribute('aria-label') || '').trim().slice(0, 50), submit: isSubmit, disabled: !!b.disabled, stage});
+  };
+  // Stage 0: the form's own controls (or, with no <form>, the nearest ancestor that holds any control), plus controls
+  // linked to the form by form="id" wherever they sit in the document.
+  const form = first.form;
+  let root = form;
+  if (!root) { root = first.parentElement; for (let i = 0; i < 8 && root && !root.querySelector(SEL); i++) root = root.parentElement; }
+  if (root) root.querySelectorAll(SEL).forEach(b => add(b, 0));
+  if (form && form.id) document.querySelectorAll(`[form="${CSS.escape(form.id)}"]`).forEach(b => { if (b.matches(SEL)) add(b, 0); });
+  // Stage 1: many modals keep their submit in a footer OUTSIDE the form / field container. Widen to the dialog or
+  // fixed-position container that holds the fields (and no further: a different dialog is never searched).
+  let box = null;
+  for (let n = first.parentElement; n && n !== document.body; n = n.parentElement) {
+    if (n.matches('dialog, [role=dialog], [role=alertdialog], [aria-modal=true]') || getComputedStyle(n).position === 'fixed') { box = n; break; }
   }
+  if (box) box.querySelectorAll(SEL).forEach(b => add(b, 1));
   return out;
 }"""
 
@@ -62,7 +74,8 @@ def pick_submit(cands: list[dict]) -> dict | None:
 def find_submit_button(form: dict) -> Any | None:
     fr: Frame = form["frame"]
     first = next(f for f in form["group"]["fields"] if f["state"] == "ok")
-    pick = pick_submit(fr.evaluate(_CANDS_JS, first["idx"]))
+    cands = fr.evaluate(_CANDS_JS, first["idx"])
+    pick = pick_submit([c for c in cands if c["stage"] == 0]) or pick_submit(cands)  # the form's own control first, then the whole dialog
     return fr.locator(f'[data-leadbot-submit="{pick["n"]}"]') if pick else None
 
 

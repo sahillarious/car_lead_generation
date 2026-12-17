@@ -245,3 +245,19 @@ def test_full_width_fixed_header_is_not_a_widget(browser):
     overlays.WIDGET_ACTIONS.clear()
     ensure_clickable(pg, pg.locator("#target"), LOG)
     assert pg.locator("#chat").is_visible() and not [a for a in overlays.WIDGET_ACTIONS if a["action"] == "hidden"]
+
+
+# ---------------- regression: a dialog that contains the target is never closed ----------------
+def test_overlay_step_never_closes_a_dialog_containing_the_target(browser):
+    """The rule behind the Legacy Toyota check: clear_overlays may close OTHER dialogs, never the one holding the target."""
+    from leadbot.overlays import clear_overlays
+    html = """<html><body>
+      <div id="lightbox" role="dialog" style="position:fixed;left:0;top:0;width:200px;height:60px;z-index:5">1/23 <button aria-label="Close" onclick="this.parentElement.remove()">x</button></div>
+      <div id="formmodal" role="dialog" aria-modal="true" style="position:fixed;inset:80px;background:#fff;z-index:20">
+        <button aria-label="Close" id="x" onclick="this.parentElement.remove()">x</button><input id="t" name="email"></div></body></html>"""
+    pg = browser.new_page()
+    pg.set_content(html)
+    clicked = clear_overlays(pg, LOG, keep=pg.query_selector("#t"))
+    assert pg.query_selector("#formmodal") is not None and pg.query_selector("#t").is_visible()   # the target's dialog stays
+    assert clicked == ["Close"] and pg.query_selector("#lightbox") is None                           # the unrelated one is the only one closed
+    pg.close()
