@@ -181,7 +181,7 @@ def test_site_budget_ends_the_run_as_timeout_with_a_screenshot(dealer, tmp_path)
     srv = dealer
     srv.RequestHandlerClass.mode = "ok"
     out = tmp_path / "runs"
-    p = subprocess.run([sys.executable, "-m", "leadbot", f"http://127.0.0.1:{srv.server_port}/", "--out", str(out),
+    p = subprocess.run([sys.executable, "-m", "leadbot", f"http://127.0.0.1:{srv.server_port}/", "--out", str(out), "--dry-run",
                         "--browser-channel", "chromium", "--budget", "2"], cwd=ROOT, capture_output=True, text=True, timeout=120)
     d = next(out.iterdir())
     r = json.loads((d / "result.json").read_text())

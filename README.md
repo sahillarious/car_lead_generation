@@ -1,10 +1,16 @@
 # leadbot
 
 Deterministic (no LLM at runtime) CLI that finds a dealership's new-inventory page, opens a vehicle page, fills a
-test lead form and, only with `--live`, submits it and reports whether the site confirmed receipt.
+test lead form, **submits it for real by default** (use `--dry-run` to fill without submitting) and reports whether the
+site confirmed receipt.
 
-    python -m leadbot https://www.example-dealer.com/            # dry run: fills the form, submits nothing
-    python -m leadbot https://www.example-dealer.com/ --live     # real submission (one per domain, see ledger)
+    python -m leadbot https://www.example-dealer.com/            # LIVE: prints "LIVE: submitting to <domain>", then really submits (one per domain, see ledger)
+    python -m leadbot https://www.example-dealer.com/ --dry-run  # dry run: fills the form, submits nothing
+    python run_batch.py urls.txt --max-live 5                    # live batch, sequential, stops after 5 submit attempts
+    python run_batch.py urls.txt --dry-run                       # dry batch, 3 sites in parallel
+
+`--live` is still accepted (it is the default now) so older scripts keep working. Every live submit creates a real lead at a real
+dealership: the ledger refuses a second live submit to a domain that may already have a lead, `--allow-resubmit` overrides it.
 
 _Work in progress: Stage 5 will expand this README (sites tested live, blockers, limitations)._
 
@@ -38,7 +44,7 @@ earlier attempt may have created a lead**: it ended `CONFIRMED` or `SUBMITTED_UN
 (the run crashed or was killed after the click), or the click itself errored. The refusal message says which, says the
 earlier attempt "may have created a real lead", and names `--allow-resubmit`, the explicit override. Attempts that
 provably created none (`BLOCKED`, or `FAILED_SUBMIT` from validation errors) do not block a retry.
-`run_batch.py --live` additionally requires `--max-live N` and stops after N submit attempts.
+A live `run_batch.py` (the default; not `--dry-run`) additionally requires `--max-live N` and stops after N submit attempts.
 
 ## Time limits and hangs
 
@@ -53,8 +59,8 @@ provably created none (`BLOCKED`, or `FAILED_SUBMIT` from validation errors) do 
 - **Evidence as it arrives**: each lead-related network event is appended to `network_events.jsonl` (field names only),
   a screenshot is taken ~2 s after the click (`*_post_click_2s.png`), and `result.json` is rewritten after every stage
   (`status: IN_PROGRESS` until the run ends), so a hang still leaves evidence.
-- `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch. Dry runs go in
-  parallel (`--workers`, default 3); `--live` batches are always strictly one site at a time, whatever `--workers` says.
+- `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch. Dry runs (`--dry-run`) go in
+  parallel (`--workers`, default 3); live batches are always strictly one site at a time, whatever `--workers` says.
 
 Speed:
 - `result.json` has `timings`: seconds per stage, and per sub-step (`nav.goto`, `nav.click`, `nav.settle`,

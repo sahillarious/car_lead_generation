@@ -1,9 +1,10 @@
 """Run leadbot over a text file of URLs. Writes CSV + markdown summary.
 
-Dry runs go in parallel (`--workers`, default 3), each site in its own process and browser. LIVE runs are always
-strictly sequential (one site at a time, --workers is ignored) and need --max-live.
+DEFAULT IS LIVE (like `python -m leadbot`): a batch without --dry-run submits for real and therefore REQUIRES --max-live N.
+Live runs are always strictly sequential (one site at a time, --workers is ignored). Dry runs (--dry-run) go in parallel
+(`--workers`, default 3), each site in its own process and browser.
 
-Usage: python run_batch.py urls.txt [--out runs] [--workers 3] [--live --max-live N] [--headed] [--browser-channel chrome]
+Usage: python run_batch.py urls.txt [--out runs] [--max-live N | --dry-run [--workers 3]] [--headed] [--browser-channel chrome]
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ def run(url, live, headed, channel, out: Path, allow_resubmit, ledger_path: Path
     """One site in its OWN process (python -m leadbot): the hard watchdog may end that process with os._exit when a
     browser call is stuck, which must never take the batch down with it. Returns (result-like, evidence_dir)."""
     cmd = [sys.executable, "-m", "leadbot", url, "--out", str(out), "--ledger", str(ledger_path), "--budget", str(budget_s)]
-    cmd += (["--live"] if live else []) + (["--headed"] if headed else []) + (["--allow-resubmit"] if allow_resubmit else [])
+    cmd += (["--live"] if live else ["--dry-run"]) + (["--headed"] if headed else []) + (["--allow-resubmit"] if allow_resubmit else [])
     cmd += ["--browser-channel", channel] if channel else []
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=budget_s + 120)
@@ -80,11 +81,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("urls_file")
     ap.add_argument("--out", default="runs")
-    ap.add_argument("--live", action="store_true")
+    ap.add_argument("--dry-run", action="store_true", help="fill forms but submit nothing (the default is LIVE)")
+    ap.add_argument("--live", action="store_true", help="accepted for old scripts; live is already the default")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--browser-channel", default=None, help="chrome | msedge | chromium; default chrome, then msedge, then bundled")
     ap.add_argument("--max-live", type=int, default=None,
-                    help="REQUIRED with --live: stop the batch after this many live submit attempts (a click happened)")
+                    help="REQUIRED unless --dry-run: stop the batch after this many live submit attempts (a click happened)")
     ap.add_argument("--budget", type=float, default=120.0, help="per-site time budget in seconds (default 120)")
     ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
                     help=f"dry runs only: sites run in parallel, each in its own process (default {DEFAULT_WORKERS}); "
@@ -92,8 +94,11 @@ def main() -> int:
     ap.add_argument("--allow-resubmit", action="store_true")
     ap.add_argument("--ledger", default="submitted.json")
     a = ap.parse_args()
+    if a.dry_run and a.live:
+        ap.error("--dry-run and --live contradict each other")
+    a.live = not a.dry_run   # live is the default
     if a.live and (a.max_live is None or a.max_live < 1):
-        ap.error("--live in a batch needs --max-live N (N >= 1): one command must never submit to every site by accident")
+        ap.error("a live batch (the default) needs --max-live N (N >= 1), or pass --dry-run: one command must never submit to every site by accident")
     urls = [u.strip() for u in Path(a.urls_file).read_text().splitlines() if u.strip() and not u.startswith("#")]
     t0 = time.time()
     rows: list[dict] = []

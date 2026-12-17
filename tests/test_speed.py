@@ -229,7 +229,7 @@ def _fake_batch(monkeypatch, tmp_path, argv):
 
 
 def test_dry_batch_runs_sites_in_parallel_and_keeps_the_input_order(monkeypatch, tmp_path):
-    state, md = _fake_batch(monkeypatch, tmp_path, ["--workers", "3"])
+    state, md = _fake_batch(monkeypatch, tmp_path, ["--dry-run", "--workers", "3"])
     assert state["max"] == 3
     rows = [ln for ln in md.splitlines() if ln.startswith("| https://")]
     assert [r.split(" | ")[0][2:] for r in rows] == [f"https://s{i}.example/" for i in range(6)]   # input order, not finish order
