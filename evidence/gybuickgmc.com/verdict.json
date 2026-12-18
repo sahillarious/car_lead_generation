@@ -1,0 +1,68 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "caveats": [
+    "lead data also seen in tracker beacons, not counted (analytics.onevision.ai)"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank you",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank you!",
+      "where": "modal"
+    },
+    "lead_post": {
+      "url": "https://www.gybuickgmc.com/api/gateway/dealers/1450/crm/forms",
+      "status": 200,
+      "content_type": "application/json; charset=UTF-8",
+      "bytes": 79,
+      "body_ok": null,
+      "body_snippet": "{\"meta\":[],\"results\":{\"status\":true,\"id\":7330710,\"lead_id\":2378832,\"fields\":5}}",
+      "body_note": "",
+      "why": "first-party json POST",
+      "counted": true
+    },
+    "not_counted_posts": [
+      {
+        "url": "https://analytics.onevision.ai/catcher/save",
+        "status": 200,
+        "kind": "tracker",
+        "why": "tracker-looking URL (analytics)"
+      }
+    ],
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://www.gybuickgmc.com/api/gateway/dealers/1450/crm/forms",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "phrase": "Thank you",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank you!",
+        "where": "modal"
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

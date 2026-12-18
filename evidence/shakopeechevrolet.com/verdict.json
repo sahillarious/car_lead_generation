@@ -1,0 +1,59 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: thanks_text, thanks_url, form_gone",
+  "signals": [
+    "thanks_text",
+    "thanks_url",
+    "form_gone"
+  ],
+  "caveats": [
+    "form POST returned 404",
+    "lead POST response body unavailable (page navigated away)"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank You",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank You For Submitting Your Pricing Request",
+      "where": "page"
+    },
+    "lead_post": {
+      "url": "https://www.shakopeechevrolet.com/inventory/new-2026-chevrolet-trax-lt-front-wheel-drive-suv-kl77lhep0tc294204/",
+      "status": 404,
+      "content_type": "text/html; charset=UTF-8",
+      "bytes": null,
+      "body_ok": null,
+      "body_snippet": "",
+      "body_note": "unavailable: Error",
+      "why": "first-party multipart POST",
+      "counted": false
+    },
+    "url_after": "https://www.shakopeechevrolet.com/thank-you-for-submitting-your-pricing-request/",
+    "all_signals": {
+      "http_post_ok": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 4.03,
+        "phrase": "Thank You",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank You For Submitting Your Pricing Request",
+        "where": "page"
+      },
+      "thanks_url": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "url_after": "https://www.shakopeechevrolet.com/thank-you-for-submitting-your-pricing-request/"
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

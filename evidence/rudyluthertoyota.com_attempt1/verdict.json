@@ -1,0 +1,48 @@
+{
+  "status": "BLOCKED",
+  "reason": "VERIFY: CAPTCHA_REQUIRED",
+  "signals": [
+    "form_gone"
+  ],
+  "caveats": [
+    "form POST returned 404",
+    "lead POST response body looks like a failure"
+  ],
+  "negatives": {
+    "errors": [
+      "There is an error with the reCAPTCHA. Please try again."
+    ],
+    "blocked": "CAPTCHA_REQUIRED"
+  },
+  "evidence": {
+    "lead_post": {
+      "url": "https://www.rudyluthertoyota.com/inventory/new-2027-toyota-corolla-le-front-wheel-drive-le-5yfb4mde0vp537314/",
+      "status": 404,
+      "content_type": "text/html; charset=UTF-8",
+      "bytes": 20230,
+      "body_ok": false,
+      "body_snippet": "There is an error with the reCAPTCHA. Please try again.",
+      "body_note": "",
+      "why": "first-party multipart POST",
+      "counted": false
+    },
+    "all_signals": {
+      "http_post_ok": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "thanks_text": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

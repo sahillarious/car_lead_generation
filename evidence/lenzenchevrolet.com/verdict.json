@@ -1,0 +1,10 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "negatives": {}
+}

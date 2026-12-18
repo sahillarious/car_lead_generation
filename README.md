@@ -1,118 +1,180 @@
 # leadbot
 
-Deterministic (no LLM at runtime) CLI that finds a dealership's new-inventory page, opens a vehicle page, fills a
-test lead form, **submits it for real by default** (use `--dry-run` to fill without submitting) and reports whether the
-site confirmed receipt.
+Takes a dealership homepage URL, finds the new-inventory page, opens one vehicle page and fills its lead form with a test lead.
+Unless you pass `--dry-run` it then clicks submit exactly once and reports whether the site confirmed receipt.
+It is deterministic: no LLM is called at runtime.
 
-    python -m leadbot https://www.example-dealer.com/            # LIVE: prints "LIVE: submitting to <domain>", then really submits (one per domain, see ledger)
-    python -m leadbot https://www.example-dealer.com/ --dry-run  # dry run: fills the form, submits nothing
-    python run_batch.py urls.txt --max-live 5                    # live batch, sequential, stops after 5 submit attempts
-    python run_batch.py urls.txt --dry-run                       # dry batch, 3 sites in parallel
+| Status | Meaning |
+|---|---|
+| `DRY_RUN_OK` | `--dry-run` only: the form was filled and read back; nothing was submitted. |
+| `CONFIRMED` | Submitted; 2+ signals seen, at least one of them not just page UI (see the verdict rule). |
+| `SUBMITTED_UNCONFIRMED` | Submitted, but the evidence is weaker than that (UI-only confirmation, one signal, or error text next to the signals). A lead may or may not exist. |
+| `BLOCKED: <kind>` | A bot defence or WAF stopped the run (e.g. `CLOUDFLARE`, `AKAMAI`, `HTTP_403`, `CAPTCHA_REQUIRED`). Nothing is solved or bypassed. |
+| `FAILED_<stage>` | A stage could not finish: `HOMEPAGE`, `INVENTORY`, `VDP`, `FORM`. |
+| `FAILED_SUBMIT` | The click did not happen or the site rejected the form (e.g. validation errors, submit button covered). |
+| `TIMEOUT` | The per-site time budget ran out. |
 
-`--live` is still accepted (it is the default now) so older scripts keep working. Every live submit creates a real lead at a real
-dealership: the ledger refuses a second live submit to a domain that may already have a lead, `--allow-resubmit` overrides it.
+## Setup and run
 
-_Work in progress: Stage 5 will expand this README (sites tested live, blockers, limitations)._
+Python 3.11+ (developed and tested on 3.12).
 
-## Structural rules vs. vocabulary
+    python -m venv .venv
+    .venv\Scripts\activate            # Windows; on macOS/Linux: source .venv/bin/activate
+    pip install -r requirements.txt
+    python -m playwright install chromium
 
-Everything is generic; nothing branches on a domain or brand. Two kinds of rule exist, and fixes are labelled as such:
+The browser is chosen in this order: **installed Google Chrome, then Microsoft Edge, then Playwright's bundled Chromium**
+(`--browser-channel chrome|msedge|chromium` forces one). The browser actually used, its version and user agent are written to
+every `result.json` under `browser`. The bundled Chromium is the last resort (and what the test suite uses), so the
+`playwright install chromium` step is needed for it. Some sites block it while installed Chrome passes (see Blockers).
 
-- **Structural**: how the page is built (visibility, overlap, frames, fixed-position containers, navigation by click).
-- **Vocabulary**: word and class-name lists that will need extending as new sites appear: link/button wording
-  (`inventory.py` rules, `TRIGGERS` and the stem tier, `NEVER_CLICK`, consent-button patterns, thank-you/error wording in
-  `verify.py`), the **vendor-flavoured card-click selectors** (`CARD_SELECTORS` in `vehicle.py`, last-resort fallback only),
-  and the platform fingerprints in `dealer.py` (reporting only, they never change behaviour).
+First command:
 
-The development site list is `examples/dev_sites.txt`.
+    python -m leadbot https://example-dealer.com/
 
-## Results depend on the browser
+**The default is LIVE: this creates a real inquiry at a real dealership.** It prints `LIVE: submitting to <domain>` first.
 
-The tool uses the browser installed on the machine, in this order: **Google Chrome, then Microsoft Edge, then
-Playwright's bundled Chromium**. The browser actually used (and its version and user agent) is written to every
-`result.json` under `browser`. `--browser-channel chrome|msedge|chromium` forces one (no silent fallback).
+    python -m leadbot https://example-dealer.com/ --dry-run     # fill the form, stop before the click
+    python run_batch.py urls.txt --max-live 5                   # live batch: one site at a time, stops after 5 submit attempts
+    python run_batch.py urls.txt --dry-run                      # dry batch, 3 sites in parallel (--workers N)
 
-This matters: on 4 of the 13 development sites the bundled Chromium is blocked by Akamai ("Access Denied") on the
-homepage while installed Chrome passes (see `BLOCKERS.md`, blocker 2). If Chrome and Edge are both missing the tool
-still runs on bundled Chromium, but expect more `BLOCKED` results on sites behind that kind of protection.
+A live batch refuses to start without `--max-live N`. `--live` is still accepted and does nothing extra.
 
-## Submission ledger
+- **`submitted.json`** is the ledger (local, gitignored). It is written *before* the click. A second live submit to the same domain is
+  refused if an earlier attempt may have created a lead (`CONFIRMED`, `SUBMITTED_UNCONFIRMED`, no recorded outcome, or a click error);
+  `--allow-resubmit` overrides it. `BLOCKED` and validation-failed attempts do not block a retry.
+- **`runs/<timestamp>_<domain>/`** (gitignored) holds the evidence of each run: screenshots per stage, `run.log`, `result.json`
+  (stages, `form_info`, `timings`, browser), and for live runs `verdict.json`, `submit_network.json` and `network_events.jsonl`
+  (field names only, never values). A curated copy for the sites run live is in [`evidence/`](evidence/README.md).
+- The test lead is First `Test`, Last `Lead`, phone `847-654-3210`, email `test@gmail.com`. ZIP (the dealer's) and the message
+  `Test inquiry - please disregard.` are used only when a form requires them.
 
-Every live submit creates a real lead, so `submitted.json` (local, gitignored) records the domain right **before** the
-submit click and fills in the outcome afterwards. A later live submit to the same domain is **refused only when an
-earlier attempt may have created a lead**: it ended `CONFIRMED` or `SUBMITTED_UNCONFIRMED`, it has no recorded outcome
-(the run crashed or was killed after the click), or the click itself errored. The refusal message says which, says the
-earlier attempt "may have created a real lead", and names `--allow-resubmit`, the explicit override. Attempts that
-provably created none (`BLOCKED`, or `FAILED_SUBMIT` from validation errors) do not block a retry.
-A live `run_batch.py` (the default; not `--dry-run`) additionally requires `--max-live N` and stops after N submit attempts.
+Tests: `python -m pytest tests -q` (about 12 minutes; they run against local mock pages, never a real site).
 
-## Time limits and hangs
+## How a run works
 
-- **Per-site budget** (`--budget`, default 120 s): checked between steps. When it runs out the run stops with a
-  screenshot and ends as `TIMEOUT`, or `BLOCKED` if a block page was visible. It stops applying once the submit click
-  has happened, so a slow site cannot cut verification short.
-- **Post-click watchdog** (`--verify-budget`, default 20 s): after the click, a watchdog thread guards the whole
-  verification phase and each individual call in it (response-body read, page poll, screenshot). If one stalls it writes
-  `verdict.json`, `result.json` and the ledger outcome from what was already collected, then ends the process. The
-  verdict is `SUBMITTED_UNCONFIRMED: VERIFY_TIMEOUT` (a stalled call is **not** treated as a failed submit); 2+ signals
-  already seen still count as `CONFIRMED`, and a known block as `BLOCKED`.
-- **Evidence as it arrives**: each lead-related network event is appended to `network_events.jsonl` (field names only),
-  a screenshot is taken ~2 s after the click (`*_post_click_2s.png`), and `result.json` is rewritten after every stage
-  (`status: IN_PROGRESS` until the run ends), so a hang still leaves evidence.
-- `run_batch.py` runs every site in its own process, so a hard watchdog exit never ends the batch. Dry runs (`--dry-run`) go in
-  parallel (`--workers`, default 3); live batches are always strictly one site at a time, whatever `--workers` says.
+Stages: **HOMEPAGE → INVENTORY → VDP → FORM → SUBMIT → VERIFY.**
 
-Speed:
-- `result.json` has `timings`: seconds per stage, and per sub-step (`nav.goto`, `nav.click`, `nav.settle`,
-  `nav.consent_buttons`, `vdp.scroll`, `form.trigger_wait`, `form.fill`, `screenshot`, ...) with call counts, so a slow
-  site shows where its time went. `urls_visited` lists each URL once.
-- Actions without an explicit timeout give up after 5 s (navigations keep 15-30 s).
-- Condition waits instead of fixed sleeps: after a navigation, wait until links/buttons/inputs stop changing (at most the
-  old 4 s; dealer pages keep adding lead-form triggers 2-4 s after load, so the quiet window is deliberately not short);
-  a click that has not started a navigation within 2.5 s only opened a menu (was a fixed 6 s), while a slow page that did
-  start loading gets its full timeout instead of being loaded twice; after a trigger click, poll for the new form (used
-  no sooner than 2 s, which input masks need); after a consent-banner click, wait until the banner no longer covers the
-  target; the results-page scroll waits for the link count to settle; the consent-button search skips its 12 role
-  queries when one JS pass finds no matching control.
+- **Inventory and vehicle pages** are found from the page itself: links are scored by URL and text (`new-inventory`, a VIN or
+  year in the path, "view details"), menus are opened by hover/click, and the next page is reached by clicking the link. No dealer
+  URL is hard-coded. If the inventory page lists model groups instead of vehicles, one group's listing is opened.
+- **Forms** are found structurally: every `input`/`select`/`textarea` in the page and its iframes is grouped by `<form>`, hidden,
+  zero-size and off-screen fields are ignored (never filled, so honeypots are untouched), and a group with email and phone/name
+  fields wins. If no form is open, buttons with lead wording ("Check Availability", "Ask a Question", ...) are clicked, a few tries
+  at most. Wording lists (button text, thank-you phrases, consent-button text, class-name fragments for the last-resort card click)
+  are vocabulary and will need extending; they are labelled as such in the code.
+- **Cookie banners:** the most privacy-preserving control is clicked (deny / necessary-only, then close). "Accept" never is.
+- **One click, no retries.** The submit button is clicked once per run; if the click or the site fails, the run reports it.
+- **Time limits:** 120 s per site (`--budget`), then a hard 20 s limit on the post-click phase (`--verify-budget`) enforced by a
+  watchdog thread.
 
-Verdict rule (a tightening): `CONFIRMED` needs 2+ signals **and at least one that is not just page UI**: a lead-carrying POST
-(our email or phone in it) with 2xx or a 301/302/303, or a thank-you URL. Thank-you text + form gone with no lead POST is
-`SUBMITTED_UNCONFIRMED: UI-only confirmation, no lead POST seen`. The verdict is never finalized on the first poll: it waits a
-settle window (1.5 s once CONFIRMED shows; up to 6 s for a UI-only result to see whether the POST arrives), still inside the
-poll budget and watchdog, and is computed from every signal seen, so `verdict.json` agrees with itself.
+**Verdict rule.** `CONFIRMED` needs two or more signals, at least one of them `http_post_ok` or `thanks_url`, and no error text.
 
-What counts as the lead POST: analytics tags often echo the form's values, so "carries our email/phone" is not enough.
-The POST must also be form-shaped (urlencoded, multipart or JSON) and not look like a tracker (an `image/*` response, a
-204, a GIF body, a ping/beacon request, or a collect / beacon / pixel / ping / track / analytics / `.gif` URL). It may go
-to the dealer's own domain or to a **third-party host** (often the dealer's CRM or lead vendor); on a third-party host it
-must also not be a beacon-style endpoint (a one- or two-letter last path segment such as `/v1/t`, or event(s) / identify
-/ batch / capture / metrics / log / pageview / conversion in the path), and a counted third-party POST adds the caveat
-"lead POST went to a third-party host (...)". A **first-party** POST counts only if it is the form's own submit (a POST back to
-the page the form is on) or it carries at least 3 of our 4 distinct values (first name, last name, email, phone; measured
-from the request body, `lead_values`), and its path is not logging or telemetry (a path word `log`, `event(s)`, `telemetry`,
-`metrics`, `tracking`..., including camelCase such as `/api/LogConsumer/SaveCosnumerEvents`; `/api/loglead/save` is not
-one). Excluded POSTs are listed in `evidence.not_counted_posts` with the reason. It still counts only with 2xx or 301/302/303, and `CONFIRMED` still needs
-two or more signals, one of them not page UI. `evidence.lead_post` names that POST and its status even when it
-failed (a 404 is recorded, not hidden); `evidence.not_counted_posts` lists the lead-carrying POSTs that were set aside
-and why. `verdict.json` also carries `caveats`: plain-language notes such as "form POST returned 404" or "lead POST not
-observed, page navigated away". Caveats are evidence only and never change the verdict.
+| Signal | Seen when |
+|---|---|
+| `http_post_ok` | a lead POST returned 2xx or 301/302/303 |
+| `thanks_url` | the URL changed to a thank-you/confirmation URL |
+| `thanks_text` | new thank-you wording appeared on the page |
+| `form_gone` | the form that was open is no longer there |
 
-Required checkboxes: a visible checkbox is ticked only if it is **required** (the `required` attribute,
-`aria-required="true"`, or named in a visible validation message linked to or next to it) **and** its wording is consent,
-terms, privacy or acknowledgement (agree / consent / terms / conditions / privacy / acknowledge / understand / have read /
-accept). Optional boxes (marketing, SMS, newsletters) are never ticked; a required box with other wording is not ticked
-and the run stops at FORM; a hidden or off-screen box is never touched. Every ticked box is recorded in `form_info` and the
-FORM stage detail as `consent_ticked`: its label, legend, `required_by` (how it was judged required), the consent word
-matched, and `also_mentions` (communications / SMS / marketing words in the same label, so a consent that also covers
-texts is visible). Required markers are re-read after the text fields are filled (sites add them by script), and once more
-right before the submit click (`consent_ticked[].stage` is `fill` or `pre-submit`); a required box that cannot or must not be
-ticked at that point stops the run before the click (`FAILED_FORM: REQUIRED_CHECKBOX`, no ledger entry). Before the click the
-box must still be ticked, like the filled values.
+Thank-you text plus form gone, with no lead POST and no thank-you URL, is `SUBMITTED_UNCONFIRMED: UI-only confirmation, no lead POST seen`.
+The verdict waits a settle window (1.5 s once confirmed; up to 6 s for UI-only) and is computed from every signal seen.
 
-Inventory index pages: some sites' new-inventory page lists model groups ("72 2027 Honda CR-V ...") rather than vehicles;
-those tiles are filter links, so the page has no vehicle link. When that happens the VDP stage opens one group (a body link
-to a deeper path under the inventory path, or the same path with filter parameters; tiles with the largest vehicle count
-first, at most 2 tries) and picks the vehicle there. Attempts are recorded with `source: sub-listing`, and the chosen
-vehicle's heuristics include `via-sub-listing`.
+**What counts as the lead POST.** A form-shaped POST (JSON, multipart or urlencoded) that carries our values, is not a tracker
+(no `image/*` or 204 response, no ping/beacon request, no collect / pixel / track / analytics / `.gif` URL), and returns the status
+above. If it goes to the dealer's own domain it must be the form's own submit (a POST back to the page) or carry at least 3 of our
+4 values, and its path must not be logging or telemetry (`log`, `event(s)`, `telemetry`, `metrics`, ...). A third-party POST
+(often the dealer's CRM) counts unless it is beacon-shaped, and adds a caveat. Everything set aside is listed in
+`evidence.not_counted_posts` with the reason.
 
-Final statuses: `CONFIRMED`, `SUBMITTED_UNCONFIRMED`, `BLOCKED`, `FAILED_<stage>`, `TIMEOUT`, `DRY_RUN_OK`.
+**Caveats** (`verdict.json`, plain language, never change the verdict): e.g. "form POST returned 404", "lead POST not observed,
+page navigated away", "lead data also seen in tracker beacons, not counted (...)", "lead POST went to a third-party host (...)".
+
+## Live results
+
+Every site run live so far, from `submitted.json`, `results/*.md` and the run folders. Platform is the vendor fingerprint (cosmetic).
+These are **my tested sites; the evaluators' sites may differ.**
+
+| Set | Site | Status | Signals | Caveats / notes | Platform |
+|---|---|---|---|---|---|
+| dev set (tuned on) | lenzenchevrolet.com | CONFIRMED | http_post_ok, thanks_text, form_gone | | DealerOn + DealerSocket/Sincro |
+| dev set | chevroletofnaperville.com | CONFIRMED | http_post_ok, thanks_text, form_gone | | DealerOn + DealerSocket/Sincro |
+| dev set | legacytoyotadallas.com | CONFIRMED | http_post_ok, thanks_url, form_gone | | Dealer Inspire |
+| dev set | autonationhondaohare.com | CONFIRMED | thanks_text, form_gone | recorded under an earlier, looser rule; replaying its recorded calls with today's rules gives http_post_ok + thanks_text + form_gone | DealerOn + Dealer Inspire + Dealer.com |
+| dev set | courtesychev.com | CONFIRMED | http_post_ok, thanks_text, thanks_url, form_gone | recorded under an earlier rule (a Tealium GIF counted as the POST); replay with today's rules: thanks_text, thanks_url, form_gone, the form POST returned 404 | Dealer Inspire |
+| dev set | edenprairienissan.com | no verdict | - | **hung during the first live attempt, after the click; a lead may exist; never re-run** | Team Velocity + Dealer.com |
+| held-out, first untuned pass | shakopeechevrolet.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable (page navigated away) | Dealer Inspire |
+| held-out, first untuned pass | sportcitytoyota.com | CONFIRMED | http_post_ok, thanks_text, form_gone | lead data also seen in tracker beacons (c1.orb.ee, c3.orb.ee), not counted | Dealer Inspire + Dealer.com |
+| held-out, first untuned pass | sandsglendale.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | DealerOn + DealerSocket/Sincro |
+| held-out, first untuned pass | almcars.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | Dealer.com |
+| fresh (never tuned on) | gybuickgmc.com | CONFIRMED | http_post_ok, thanks_text, form_gone | tracker beacon (analytics.onevision.ai) not counted | none detected |
+| fresh | gustmanofkaukauna.com | CONFIRMED | http_post_ok, thanks_text, form_gone | ticked a required consent box ("By clicking this box, I agree to receive in-person...") | DealerOn + DealerSocket/Sincro |
+| second pass, after generic fixes | fairoaksford.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable; ticked "I understand" | DealerOn + Dealer Inspire + Team Velocity + Dealer.com + Jazel |
+| second pass | richfieldbloomingtonhonda.com | CONFIRMED | http_post_ok, thanks_text, form_gone | vehicle reached through the new model-group descent; lead POSTs seen: first-party `/api/loglead/save` (200), third-party `p.api.orb.ee/leads/submit` (500, then 202). Offline replay after the lead-POST rule fix: unchanged | Team Velocity + Dealer.com |
+| second pass | hennessyauto.com | SUBMITTED_UNCONFIRMED | http_post_ok, thanks_url, form_gone | **the page said "unable to process your request"**; ticked a required box that also covers SMS | Dealer.com |
+| second pass | rudyluthertoyota.com | BLOCKED: CAPTCHA_REQUIRED (headless), then BLOCKED: HTTP_403 (headed) | form_gone / none | form POST 404 then 403; never solved | Dealer Inspire |
+
+Counts: dev set **5 confirmed live** (plus Eden Prairie, no verdict). The 10 sites that were not tuned on (4 held-out first pass,
+2 fresh, 4 second pass): **8 of 10 confirmed after the generic fixes**; Hennessy unconfirmed, Rudy Luther blocked. The first untuned
+pass was 4 of 4 confirmed live. Before the fixes, an untuned dry run of the 8 held-out sites filled the form on 4 and failed on 4
+(Richfield at VDP; Rudy Luther, Hennessy, Fair Oaks at FORM); details in `results/`.
+
+## Blockers
+
+Detail, tables and evidence paths: [BLOCKERS.md](BLOCKERS.md).
+
+1. **Walser Ford: Cloudflare 403 on the homepage.** Tried: headed mode (real page, 2 of 2; a headless control right after was
+   still blocked), then a 2x2 test of headed/headless x default/normal user agent. Result: the `HeadlessChrome` token in the default
+   headless user agent was sufficient to trigger the block; replacing only that token in headless mode passed. Changed: the default
+   is headless with a normal Chrome user agent built from the launched browser's version. Not proven to be the only signal WAFs use.
+2. **Akamai "Access Denied" on 4 homepages.** The bundled Chromium (with the normal UA) was blocked 4 of 4; the installed Chrome
+   channel loaded all four. A bundled-Chromium control re-run right after was still blocked on 2 of them, so the browser build was
+   the difference, not luck. Changed: the browser order (Chrome, Edge, then bundled). Limit: it only helps where Chrome is installed.
+3. **Rudy Luther Toyota.** Required consent box detected and ticked in both live runs. Headless: the form POST returned 404 and the page
+   said "There is an error with the reCAPTCHA" (`BLOCKED: CAPTCHA_REQUIRED`). Headed, installed Chrome, otherwise identical: the
+   POST returned 403 with an "Enable JavaScript and cookies to continue" challenge page, no visible challenge
+   (`BLOCKED: HTTP_403`). Both runs checked from the screenshots, `verdict.json` and the recorded calls
+   ([results/blocker_rudyluther_headed.md](results/blocker_rudyluther_headed.md)). No CAPTCHA is solved and no fingerprint is altered.
+4. **Gerald Subaru and McDonough Hyundai (Dealer eProcess, Cloudflare).** The homepage loads, every inventory URL returns a Cloudflare
+   WAF rule page. Tried one variable at a time: click navigation with Referer, headed mode, and opening a collapsed menu (a generic
+   fix, fixture-tested). Outcome unchanged: `BLOCKED: CLOUDFLARE` at INVENTORY. Checked by the block page text and the run logs.
+   A fingerprint-patching tool was deliberately not tried because the evidence pointed at a firewall rule, not a fingerprint.
+5. **Eden Prairie Nissan: hang during the first live attempt.** The log ends right after `LIVE: clicking ... once`; there is no
+   `result.json` and the ledger entry has no outcome. A lead may exist; the site was never re-run. Changed: a post-click watchdog
+   that guards the verification phase and each call in it (writes `verdict.json`, `result.json` and the ledger outcome from what was
+   collected, then ends the process), a per-site budget, and evidence written as it arrives. Checked by `tests/test_hang.py`, which
+   runs the real CLI against a local server whose lead endpoint never finishes.
+
+## Consent boxes
+
+A checkbox is ticked only if it is **required** (the `required` attribute, `aria-required`, the browser's invalid state, an
+asterisk or "required" text next to it, or a visible validation message) **and** its wording is consent, terms, privacy or
+acknowledgement. Optional marketing, SMS and newsletter boxes are never ticked, and hidden or off-screen boxes are never touched.
+Required markers are re-read after the text fields are filled and again right before the click (sites add them by script). A
+required box with other wording stops the run before the click. Every ticked box is recorded in `form_info.consent_ticked`: its
+label, how it was judged required (`required_by`), the matching word, other communication words in the same label, and the stage
+(`fill` or `pre-submit`).
+
+**Disclosure:** this includes boxes that also cover SMS. Hennessy's required box reads "I agree to the terms and conditions, and
+will be contacted by Group 1 Auto via SMS communications", and it was ticked on the live run. Rudy Luther's required box also
+agrees to text messages and was ticked in both of its runs.
+
+## Honest limits
+
+- **Hennessy:** the POST to `/form/confirm.htm` returned 200 and the URL changed, but the page itself said "Sorry! Unfortunately, we
+  were unable to process your request at this time" (a red box under a "Please Call" heading). It is reported as
+  `SUBMITTED_UNCONFIRMED`; whether a lead exists is unknown.
+- **Dealer Inspire forms** often POST back to the vehicle page, get a 404, and then show a thank-you page (Shakopee, Courtesy, Fair
+  Oaks). The verdict says the site showed a confirmation; the lead's arrival at the dealer is **not independently verified** for
+  those, nor for any other site.
+- No CAPTCHA solving, no stealth tooling. A site that challenges the submit is reported `BLOCKED`.
+- Platform fingerprints (`dealer.py`) are reporting only; they never change behaviour. Several sites show `unknown` or several vendors.
+- Results depend on the browser: installed Chrome passes sites that bundled Chromium does not, and headless and headed can behave
+  differently (Rudy Luther). On a machine without Chrome, expect more `BLOCKED` results.
+- Vocabulary lists (button wording, thank-you phrases, consent wording) will miss unusual sites.
+- I tested a small set of sites; the evaluators' sites may differ.
+
+## AI use
+
+There are no LLM calls at runtime. The tool was built with Claude Code; the design decisions and the review of its work and results
+were mine.

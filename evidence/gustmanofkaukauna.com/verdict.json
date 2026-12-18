@@ -1,0 +1,58 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "caveats": [],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank You",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank You!",
+      "where": "iframe"
+    },
+    "lead_post": {
+      "url": "https://www.gustmanofkaukauna.com/api/lead/save/6dc4ad8d-04db-468f-958e-d85ffe8b3971",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "bytes": 115,
+      "body_ok": true,
+      "body_snippet": "{\"leadId\":59177993,\"internalId\":\"c47b9b40-131c-494e-b945-969bed49333c\",\"leadSource\":\"Website - ePrice Details New\"}",
+      "body_note": "",
+      "why": "first-party json POST",
+      "counted": true
+    },
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://www.gustmanofkaukauna.com/api/lead/save/6dc4ad8d-04db-468f-958e-d85ffe8b3971",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "phrase": "Thank You",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank You!",
+        "where": "iframe"
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

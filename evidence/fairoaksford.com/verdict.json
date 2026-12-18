@@ -1,0 +1,59 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: thanks_text, thanks_url, form_gone",
+  "signals": [
+    "thanks_text",
+    "thanks_url",
+    "form_gone"
+  ],
+  "caveats": [
+    "form POST returned 404",
+    "lead POST response body unavailable (page navigated away)"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank You",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank You For Your Interest",
+      "where": "page"
+    },
+    "lead_post": {
+      "url": "https://www.fairoaksford.com/inventory/new-2026-ford-bronco-sport-big-bend-4x4-5-door-suv-suv-crossovers-3fmcr9bn8trf33245/",
+      "status": 404,
+      "content_type": "text/html; charset=UTF-8",
+      "bytes": null,
+      "body_ok": null,
+      "body_snippet": "",
+      "body_note": "unavailable: Error",
+      "why": "first-party multipart POST",
+      "counted": false
+    },
+    "url_after": "https://www.fairoaksford.com/thank-you-for-your-interest/",
+    "all_signals": {
+      "http_post_ok": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "phrase": "Thank You",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank You For Your Interest",
+        "where": "page"
+      },
+      "thanks_url": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "url_after": "https://www.fairoaksford.com/thank-you-for-your-interest/"
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

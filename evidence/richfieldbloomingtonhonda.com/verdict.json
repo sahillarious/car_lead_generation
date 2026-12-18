@@ -1,0 +1,76 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "caveats": [
+    "form POST returned 500",
+    "lead data also seen in tracker beacons, not counted (c1.orb.ee, c3.orb.ee)",
+    "lead POST went to a third-party host (p.api.orb.ee)"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank you",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank you, your information has been received and a dealer representative will contact you soon",
+      "where": "modal"
+    },
+    "lead_post": {
+      "url": "https://www.richfieldbloomingtonhonda.com/api/LogConsumer/SaveCosnumerEvents",
+      "status": 202,
+      "content_type": "",
+      "bytes": 0,
+      "body_ok": null,
+      "body_snippet": "",
+      "body_note": "",
+      "why": "first-party json POST",
+      "counted": true
+    },
+    "not_counted_posts": [
+      {
+        "url": "https://c3.orb.ee/collect",
+        "status": 200,
+        "kind": "tracker",
+        "why": "tracker-looking URL (collect)"
+      },
+      {
+        "url": "https://c1.orb.ee/collect",
+        "status": 200,
+        "kind": "tracker",
+        "why": "tracker-looking URL (collect)"
+      }
+    ],
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://www.richfieldbloomingtonhonda.com/api/LogConsumer/SaveCosnumerEvents",
+          "status": 202
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "phrase": "Thank you",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank you, your information has been received and a dealer representative will contact you soon",
+        "where": "modal"
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

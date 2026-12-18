@@ -1,0 +1,74 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "caveats": [
+    "lead data also seen in tracker beacons, not counted (c1.orb.ee, c3.orb.ee)"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "received your",
+      "pattern": "weve_received",
+      "pattern_regex": "we(?:'|\u2019)?ve received|received your",
+      "line": "We have received your information and a representative will contact you shortly. We promise to respond to you as quickly as we can.",
+      "where": "modal"
+    },
+    "lead_post": {
+      "url": "https://www.sportcitytoyota.com/form/confirm.htm",
+      "status": 200,
+      "content_type": "text/html;charset=utf-8",
+      "bytes": 411996,
+      "body_ok": true,
+      "body_snippet": "Thank you for contacting Sport City Toyota! Skip to main content 12650 Lyndon B. Johnson Fwy Directions Dallas , TX 75228 Car Sales : 877-660-2343 Service : 877-660-2343 Parts : 877-660-2343 YouTube I",
+      "body_note": "",
+      "why": "first-party urlencoded POST",
+      "counted": true
+    },
+    "not_counted_posts": [
+      {
+        "url": "https://c3.orb.ee/collect",
+        "status": 200,
+        "kind": "tracker",
+        "why": "tracker-looking URL (collect)"
+      },
+      {
+        "url": "https://c1.orb.ee/collect",
+        "status": 200,
+        "kind": "tracker",
+        "why": "tracker-looking URL (collect)"
+      }
+    ],
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://www.sportcitytoyota.com/form/confirm.htm",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "phrase": "received your",
+        "pattern": "weve_received",
+        "pattern_regex": "we(?:'|\u2019)?ve received|received your",
+        "line": "We have received your information and a representative will contact you shortly. We promise to respond to you as quickly as we can.",
+        "where": "modal"
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

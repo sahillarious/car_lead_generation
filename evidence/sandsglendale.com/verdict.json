@@ -1,0 +1,58 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "caveats": [],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank You",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank You!",
+      "where": "iframe"
+    },
+    "lead_post": {
+      "url": "https://www.sandsglendale.com/api/lead/save/e1e0525e-e8a8-4d1a-8a46-661f406c84ab",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "bytes": 121,
+      "body_ok": true,
+      "body_snippet": "{\"leadId\":59177017,\"internalId\":\"fdcdb751-b478-4682-bc5f-d57997bcb2ef\",\"leadSource\":\"Website - Confirm Availability New\"}",
+      "body_note": "",
+      "why": "first-party json POST",
+      "counted": true
+    },
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://www.sandsglendale.com/api/lead/save/e1e0525e-e8a8-4d1a-8a46-661f406c84ab",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 0.48,
+        "phrase": "Thank You",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank You!",
+        "where": "iframe"
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.48
+      }
+    }
+  }
+}

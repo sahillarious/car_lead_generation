@@ -1,0 +1,58 @@
+{
+  "status": "CONFIRMED",
+  "reason": "4 signals: http_post_ok, thanks_text, thanks_url, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "thanks_url",
+    "form_gone"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank You",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank You For Your Interest",
+      "where": "page"
+    },
+    "lead_post": {
+      "url": "https://collect-us-west-2.tealiumiq.com/orangemediagroup/courtesy/2/i.gif",
+      "status": 200,
+      "content_type": "image/gif",
+      "bytes": 43,
+      "body_ok": null,
+      "body_snippet": "GIF89a\u0001\u0000\u0001\u0000\ufffd\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000!\ufffd\u0004\u0001\u0000\u0000\u0000\u0000,\u0000\u0000\u0000\u0000\u0001\u0000\u0001\u0000\u0000\u0002\u0002D\u0001\u0000;",
+      "body_note": ""
+    },
+    "url_after": "https://www.courtesychev.com/thank-you-for-your-interest/",
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://collect-us-west-2.tealiumiq.com/orangemediagroup/courtesy/2/i.gif",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 3.8,
+        "phrase": "Thank You",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank You For Your Interest",
+        "where": "page"
+      },
+      "thanks_url": {
+        "fired": true,
+        "first_seen_s": 1.6,
+        "url_after": "https://www.courtesychev.com/thank-you-for-your-interest/"
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 1.6
+      }
+    }
+  }
+}

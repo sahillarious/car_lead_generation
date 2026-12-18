@@ -1,0 +1,58 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "caveats": [],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank you",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank you!",
+      "where": "modal"
+    },
+    "lead_post": {
+      "url": "https://www.almcars.com/api/gateway/dealers/214/crm/forms",
+      "status": 200,
+      "content_type": "application/json; charset=UTF-8",
+      "bytes": 79,
+      "body_ok": null,
+      "body_snippet": "{\"meta\":[],\"results\":{\"status\":true,\"id\":7330275,\"lead_id\":2378631,\"fields\":5}}",
+      "body_note": "",
+      "why": "first-party json POST",
+      "counted": true
+    },
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 8.76,
+        "post": {
+          "url": "https://www.almcars.com/api/gateway/dealers/214/crm/forms",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "first_seen_s": 8.76,
+        "phrase": "Thank you",
+        "pattern": "thank_you",
+        "pattern_regex": "thank(?:s| you)\\b",
+        "line": "Thank you!",
+        "where": "modal"
+      },
+      "thanks_url": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 8.76
+      }
+    }
+  }
+}

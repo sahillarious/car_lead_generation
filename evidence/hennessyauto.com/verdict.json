@@ -1,0 +1,52 @@
+{
+  "status": "SUBMITTED_UNCONFIRMED",
+  "reason": "conflicting: error text visible with signals",
+  "signals": [
+    "http_post_ok",
+    "thanks_url",
+    "form_gone"
+  ],
+  "caveats": [],
+  "negatives": {
+    "errors": [
+      "Sorry! Unfortunately, we were unable to process your request at this time. Please try again later or contact us directly at null."
+    ]
+  },
+  "evidence": {
+    "lead_post": {
+      "url": "https://www.hennessyauto.com/form/confirm.htm",
+      "status": 200,
+      "content_type": "text/html;charset=utf-8",
+      "bytes": 373161,
+      "body_ok": true,
+      "body_snippet": "Thank you for contacting Group 1 Atlanta! Skip to main content Group 1 Atlanta Home Shop New New Vehicles Shop New Inventory New Jaguar &amp; Land Rover Inventory New Group 1 Manager&#x27;s Specials G",
+      "body_note": "",
+      "why": "first-party urlencoded POST",
+      "counted": true
+    },
+    "url_after": "https://www.hennessyauto.com/form/confirm.htm",
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "post": {
+          "url": "https://www.hennessyauto.com/form/confirm.htm",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": false,
+        "first_seen_s": null
+      },
+      "thanks_url": {
+        "fired": true,
+        "first_seen_s": 0.0,
+        "url_after": "https://www.hennessyauto.com/form/confirm.htm"
+      },
+      "form_gone": {
+        "fired": true,
+        "first_seen_s": 0.0
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_url, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_url",
+    "form_gone"
+  ],
+  "negatives": {},
+  "evidence": {
+    "lead_post": {
+      "url": "https://www.legacytoyotadallas.com/inventory/new-2026-toyota-rav4-xse-awd-hybrid-awd-2t36crav8tw149983/",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "bytes": null,
+      "body_ok": null,
+      "body_snippet": "",
+      "body_note": "unavailable: Error"
+    },
+    "url_after": "https://www.legacytoyotadallas.com/thank-you-for-submitting-your-interest/"
+  }
+}

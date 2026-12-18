@@ -1,0 +1,45 @@
+{
+  "status": "CONFIRMED",
+  "reason": "2 signals: thanks_text, form_gone",
+  "signals": [
+    "thanks_text",
+    "form_gone"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "received your",
+      "pattern": "weve_received",
+      "pattern_regex": "we(?:'|\u2019)?ve received|received your",
+      "line": "We have received your information and a representative will contact you shortly. We promise to respond to you as quickly as we can.",
+      "where": "modal"
+    },
+    "all_signals": {
+      "http_post_ok": {
+        "fired": true,
+        "at": "settle",
+        "post": {
+          "url": "https://www.autonationhondaohare.com/form/confirm.htm",
+          "status": 200
+        }
+      },
+      "thanks_text": {
+        "fired": true,
+        "at": "decision",
+        "phrase": "received your",
+        "pattern": "weve_received",
+        "pattern_regex": "we(?:'|\u2019)?ve received|received your",
+        "line": "We have received your information and a representative will contact you shortly. We promise to respond to you as quickly as we can.",
+        "where": "modal"
+      },
+      "thanks_url": {
+        "fired": false,
+        "at": null
+      },
+      "form_gone": {
+        "fired": true,
+        "at": "decision"
+      }
+    }
+  }
+}

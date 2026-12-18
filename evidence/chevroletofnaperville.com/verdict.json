@@ -1,0 +1,28 @@
+{
+  "status": "CONFIRMED",
+  "reason": "3 signals: http_post_ok, thanks_text, form_gone",
+  "signals": [
+    "http_post_ok",
+    "thanks_text",
+    "form_gone"
+  ],
+  "negatives": {},
+  "evidence": {
+    "thanks_text": {
+      "phrase": "Thank You",
+      "pattern": "thank_you",
+      "pattern_regex": "thank(?:s| you)\\b",
+      "line": "Thank You!",
+      "where": "iframe"
+    },
+    "lead_post": {
+      "url": "https://www.chevroletofnaperville.com/api/lead/save/4449f4fb-b22f-4f5a-8de4-c3fb194c7f71",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "bytes": 121,
+      "body_ok": null,
+      "body_snippet": "{\"leadId\":59174743,\"internalId\":\"210ab7a1-337e-48dd-aaf9-f40b044aec6f\",\"leadSource\":\"Website - Confirm Availability New\"}",
+      "body_note": ""
+    }
+  }
+}
