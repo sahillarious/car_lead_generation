@@ -12,3 +12,8 @@ submitted.json.tmp
 ms-playwright/
 .claude/
 *.egg-info/
+.env
+.env.*
+*.log
+.mypy_cache/
+.ruff_cache/

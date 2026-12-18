@@ -30,3 +30,10 @@ Rule: a first-party POST counts only if it is the form's own submit POST or carr
 
 The expected "Richfield becomes SUBMITTED_UNCONFIRMED" does not happen: the earlier doubt came from reading only the picked POST, not the whole call list. So the Richfield ledger entry stays CONFIRMED; nothing was run live.
 The replay also differed for two older runs (AutoNation Honda, Courtesy) only because their stored verdicts were written under older evidence rules (Courtesy counted a Tealium GIF as http_post_ok; AutoNation recorded 2 signals before the settle window), not because of this rule; both remain CONFIRMED.
+
+## Correction found 2026-12-17 (delivery check): Gustman's ticked box was optional
+Gustman's `consent_ticked` entry was judged required by `asterisk-or-required-text`. The label reads "...I understand that my consent is not
+required for purchase": the text rule matched "required" inside "not required". The box is an optional telemarketing/texting consent, so
+it should not have been ticked (the lead was still CONFIRMED by http_post_ok + thanks_text + form_gone). The same rule would tick Naperville's
+identical TCPA box in a dry run today. Not fixed yet (no code changes in the delivery stage); proposed fix: ignore "required" when negated
+("not required", "no ... required") and treat only an asterisk or a "(required)"-style marker as a text marker.

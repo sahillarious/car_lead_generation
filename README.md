@@ -49,7 +49,7 @@ A live batch refuses to start without `--max-live N`. `--live` is still accepted
 - The test lead is First `Test`, Last `Lead`, phone `847-654-3210`, email `test@gmail.com`. ZIP (the dealer's) and the message
   `Test inquiry - please disregard.` are used only when a form requires them.
 
-Tests: `python -m pytest tests -q` (about 12 minutes; they run against local mock pages, never a real site).
+Tests: `python -m pytest tests -q` (445 tests, about 13 minutes; they run against local mock pages, never a real site).
 
 ## How a run works
 
@@ -108,7 +108,7 @@ These are **my tested sites; the evaluators' sites may differ.**
 | held-out, first untuned pass | sandsglendale.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | DealerOn + DealerSocket/Sincro |
 | held-out, first untuned pass | almcars.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | Dealer.com |
 | fresh (never tuned on) | gybuickgmc.com | CONFIRMED | http_post_ok, thanks_text, form_gone | tracker beacon (analytics.onevision.ai) not counted | none detected |
-| fresh | gustmanofkaukauna.com | CONFIRMED | http_post_ok, thanks_text, form_gone | ticked a required consent box ("By clicking this box, I agree to receive in-person...") | DealerOn + DealerSocket/Sincro |
+| fresh | gustmanofkaukauna.com | CONFIRMED | http_post_ok, thanks_text, form_gone | **ticked an optional telemarketing consent box by mistake** (label: "I agree to receive in-person or automated telemarketing calls and texts ... my consent is not required for purchase"); the text rule matched the word "required" inside "not required" | DealerOn + DealerSocket/Sincro |
 | second pass, after generic fixes | fairoaksford.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable; ticked "I understand" | DealerOn + Dealer Inspire + Team Velocity + Dealer.com + Jazel |
 | second pass | richfieldbloomingtonhonda.com | CONFIRMED | http_post_ok, thanks_text, form_gone | vehicle reached through the new model-group descent; lead POSTs seen: first-party `/api/loglead/save` (200), third-party `p.api.orb.ee/leads/submit` (500, then 202). Offline replay after the lead-POST rule fix: unchanged | Team Velocity + Dealer.com |
 | second pass | hennessyauto.com | SUBMITTED_UNCONFIRMED | http_post_ok, thanks_url, form_gone | **the page said "unable to process your request"**; ticked a required box that also covers SMS | Dealer.com |
@@ -154,6 +154,12 @@ Required markers are re-read after the text fields are filled and again right be
 required box with other wording stops the run before the click. Every ticked box is recorded in `form_info.consent_ticked`: its
 label, how it was judged required (`required_by`), the matching word, other communication words in the same label, and the stage
 (`fill` or `pre-submit`).
+
+**Known defect (found in the delivery check, not yet fixed):** the "required text" marker is a plain word match, so a label that says
+consent is *not required* counts as required. On the live Gustman run this ticked an optional TCPA box ("I agree to receive in-person
+or automated telemarketing calls and texts ... my consent is not required for purchase"); the same box would be ticked on
+Naperville Chevrolet today. This breaks the "never tick optional marketing boxes" rule for that wording. The other ticked boxes
+(Hennessy, Fair Oaks, Rudy Luther) were required by the `required` / `aria-required` attributes.
 
 **Disclosure:** this includes boxes that also cover SMS. Hennessy's required box reads "I agree to the terms and conditions, and
 will be contacted by Group 1 Auto via SMS communications", and it was ticked on the live run. Rudy Luther's required box also
