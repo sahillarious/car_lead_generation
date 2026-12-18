@@ -389,23 +389,44 @@ COMMS_WORDING = re.compile(r"\b(sms|text messages?|texts?|marketing|promotion\w*
 # script after the form opens, and the browser's validity state only reflects them once they exist. Markers, in the words
 # recorded in required_by: required-attribute, aria-required, invalid-state (:invalid / validity.valueMissing),
 # asterisk-or-required-text (label, legend, or a small marker element next to the box), validation-error (visible message).
-_RECHECK_JS = r"""(el) => {
+# TEXT markers (an asterisk or "required" in the label, legend or a small element next to the box). One definition for the page
+# (injected into _RECHECK_JS) and for Python (`text_marker`, used by tests and by the audit of recorded runs).
+# A label that says the field is NOT required or is optional ("my consent is not required for purchase", "(optional)",
+# "not mandatory") has no text marker at all: a trailing "*" there is a footnote, not a required marker.
+REQUIRED_TEXT_RX = r"\*|\(required\)|\brequired\b"
+OPTIONAL_TEXT_RX = (r"\boptional\b|\bnon-?(?:required|mandatory)\b|"
+                    r"\b(?:not|no|never|isn't|aren't|n't)\b[^.;]{0,40}?\b(?:required|mandatory|compulsory|necessary)\b")
+
+
+def text_marker(*texts: str) -> bool:
+    """True if the texts carry a real required marker: an asterisk / "(required)" / "required", and none of the texts says the
+    field is optional or that something is not required."""
+    joined = " ".join(t for t in texts if t)
+    if re.search(OPTIONAL_TEXT_RX, joined, re.I):
+        return False
+    return bool(re.search(REQUIRED_TEXT_RX, joined, re.I))
+
+
+_RECHECK_JS = r"""(el, [MARK_SRC, OPT_SRC]) => {
   const how = [];
   if (el.required) how.push('required-attribute');
   if (el.getAttribute('aria-required') === 'true') how.push('aria-required');
   try { if (!el.checked && (el.matches(':invalid') || (el.validity && el.validity.valueMissing))) how.push('invalid-state'); } catch (e) {}
   const lab = [...(el.labels || [])].map(l => l.innerText).join(' ') || (el.closest('label') ? el.closest('label').innerText : '');
   const fs = el.closest('fieldset'); const lg = fs && fs.querySelector('legend') ? fs.querySelector('legend').innerText : '';
-  const MARK = /\*|\(required\)|\brequired\b/i;
-  let mark = MARK.test(lab) || MARK.test(lg) || MARK.test(el.getAttribute('aria-label') || '');
-  for (let n = el.parentElement, up = 0; n && up < 3 && !mark; up++, n = n.parentElement) {   // a small marker element next to the box
-    if ((n.innerText || '').length > 400) break;
+  const MARK = new RegExp(MARK_SRC, 'i'), OPT = new RegExp(OPT_SRC, 'i');
+  const own = [lab, lg, el.getAttribute('aria-label') || ''];
+  const near = [];   // small elements in the box's OWN field wrapper: "*", "(required)", "(optional)"
+  for (let n = el.parentElement, up = 0; n && up < 3; up++, n = n.parentElement) {
+    if (n.querySelectorAll('input, select, textarea').length > 1 || (n.innerText || '').length > 400) break;   // another field: not ours
     for (const c of n.querySelectorAll('*')) {
       if (c.children.length) continue;
       const t = (c.textContent || '').trim();
-      if (t && t.length <= 12 && MARK.test(t)) { mark = true; break; }
+      if (t && t.length <= 14) near.push(t);
     }
   }
+  const optional = [...own, ...near].some(t => OPT.test(t));
+  const mark = !optional && (own.some(t => MARK.test(t)) || near.some(t => MARK.test(t)));
   if (mark) how.push('asterisk-or-required-text');
   return how;
 }"""
@@ -447,7 +468,7 @@ def _judge_boxes(fr: Frame, cands: list[dict]) -> tuple[list[tuple[dict, dict]],
         base = {"role": "checkbox", "field": _desc(f)[:50], "name": f["name"] or f["id"]}
         loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
         try:
-            f["reqHowLate"] = loc.evaluate(_RECHECK_JS, timeout=2000)
+            f["reqHowLate"] = loc.evaluate(_RECHECK_JS, [REQUIRED_TEXT_RX, OPTIONAL_TEXT_RX], timeout=2000)
             f["errText"] = f.get("errText") or loc.evaluate(
                 "el => { const n = el.closest('fieldset, li') || (el.parentElement && el.parentElement.parentElement); "
                 "const e = n && [...n.querySelectorAll('[role=alert], [aria-live], [class*=error], [class*=invalid], [class*=validation]')]"

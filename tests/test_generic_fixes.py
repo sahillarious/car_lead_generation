@@ -136,12 +136,11 @@ SCRIPTED = BASE % ('<label><input type="checkbox" id="t" name="t"> %s</label><sc
 
 
 def test_marker_added_by_script_after_the_form_opens_is_seen(page):
-    # the scan sees a plain box; the script marks it required later (as on Rudy Luther / Fair Oaks), before the tick decision
-    page.set_content(SCRIPTED % ("By checking I Agree, I agree to receive communications, including text messages",
-                                 'setTimeout(() => document.getElementById("t").setAttribute("aria-required", "true"), 50)'))
+    # the scan sees a plain box; the page's script marks it required later (as on Rudy Luther / Fair Oaks), before the tick decision
+    page.set_content(SCRIPTED % ("By checking I Agree, I agree to receive communications, including text messages", ""))
     form = scan_frames(page)[0]
     assert not next(f for f in form["group"]["fields"] if f["name"] == "t")["reqHow"]   # not required at scan time
-    page.wait_for_timeout(300)
+    page.evaluate("document.getElementById('t').setAttribute('aria-required', 'true')")   # the late script
     res = fill_form(page, form, None, LOG)
     assert page.locator("#t").is_checked() and res["required_skipped"] == []
     assert res["consent_ticked"][0]["required_by"] == ["aria-required"] and "text messages" in res["consent_ticked"][0]["also_mentions"]
@@ -509,3 +508,75 @@ def test_final_check_never_touches_hidden_boxes_and_skips_already_ticked_ones(pa
     page.evaluate("document.getElementById('h').required = true")
     ok, why = final_consent_check(page, form, LOG)
     assert ok and why == "no unticked visible checkbox" and not page.locator("#h").is_checked() and len(form["consent_ticked"]) == 1
+
+
+# =============== 6. required-TEXT marker: negated / optional wordings never count (Gustman's TCPA box) ===============
+from leadbot.form import text_marker
+
+
+@pytest.mark.parametrize("text", [
+    "By clicking this box, I agree to receive in-person or automated telemarketing calls and texts from Gustman Chevrolet at the number I entered. I understand that my consent is not required for purchase.",
+    "I agree to receive texts (optional)", "I agree to the terms - optional", "Optional: send me offers",
+    "Consent is not mandatory", "Providing consent is not required to buy a vehicle", "No consent is required to purchase",
+    "This field is non-required", "consent isn't required", "Agreement is never required for purchase*",
+])
+def test_negated_or_optional_wording_is_not_a_required_marker(text):
+    assert text_marker(text) is False
+
+
+@pytest.mark.parametrize("text", [
+    "I agree to the terms *", "I agree (required)", "Required: I agree to the terms", "I understand*", "Terms and conditions - required",
+    "I acknowledge the privacy policy (Required)",
+])
+def test_real_required_markers_still_count(text):
+    assert text_marker(text) is True
+
+
+def test_no_marker_at_all_is_not_required():
+    assert text_marker("I agree to the terms") is False and text_marker("") is False
+
+
+@pytest.mark.parametrize("label", [
+    "I agree to receive in-person or automated telemarketing calls and texts. I understand that my consent is not required for purchase.",
+    "I agree to receive texts (optional)", "I agree to the newsletter, not mandatory",
+])
+def test_page_optional_wording_box_is_not_ticked_and_does_not_block(page, label):
+    form, res = fill(page, f'<label><input type="checkbox" name="t"> {label}</label>')
+    assert not page.locator("[name=t]").is_checked() and res["consent_ticked"] == [] and res["required_skipped"] == []
+
+
+def test_page_optional_wording_beats_a_trailing_asterisk_footnote(page):
+    form, res = fill(page, '<label><input type="checkbox" name="t"> I agree to calls and texts. My consent is not required for purchase.*</label>')
+    assert not page.locator("[name=t]").is_checked() and res["consent_ticked"] == []
+
+
+def test_page_optional_marker_element_next_to_the_box(page):
+    form, res = fill(page, '<div><input type="checkbox" id="t" name="t"><label for="t">I agree to the terms</label><span>(optional)</span></div>')
+    assert not page.locator("#t").is_checked() and res["consent_ticked"] == []
+
+
+def test_page_attribute_marker_still_ticks_even_if_the_label_mentions_optional_elsewhere(page):
+    form, res = fill(page, '<label><input type="checkbox" name="t" required> I agree to the terms. Marketing texts are optional.</label>')
+    assert page.locator("[name=t]").is_checked() and res["consent_ticked"][0]["required_by"][0] == "required-attribute"
+
+
+@pytest.mark.parametrize("html,how", [
+    ('<label><input type="checkbox" name="t"> I agree to the terms *</label>', ["asterisk-or-required-text"]),
+    ('<label><input type="checkbox" name="t"> I agree to the terms (required)</label>', ["asterisk-or-required-text"]),
+    ('<label><input type="checkbox" name="t" aria-required="true"> I agree to the terms</label>', ["aria-required"]),
+    ('<label><input type="checkbox" name="t" required> I agree to the terms</label>', ["required-attribute", "invalid-state"]),
+])
+def test_page_real_required_markers_tick(page, html, how):
+    form, res = fill(page, html)
+    assert page.locator("[name=t]").is_checked() and res["consent_ticked"][0]["required_by"] == how
+
+
+def test_another_fields_asterisk_does_not_make_this_box_required(page):
+    # a required text field with an asterisk sits next to an optional checkbox in the same small wrapper
+    page.set_content('<form><div><label for="n">Name *</label><input id="n" name="firstName"></div>'
+                     '<input name="lastName"><input type="email" name="email"><input type="tel" name="phone">'
+                     '<div><input type="checkbox" name="t" id="t"><label for="t">I agree to the terms</label></div>'
+                     '<button type="submit">Send</button></form>')
+    form = scan_frames(page)[0]
+    res = fill_form(page, form, None, LOG)
+    assert not page.locator("#t").is_checked() and res["consent_ticked"] == []

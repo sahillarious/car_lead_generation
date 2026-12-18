@@ -103,21 +103,28 @@ These are **my tested sites; the evaluators' sites may differ.**
 | dev set | autonationhondaohare.com | CONFIRMED | thanks_text, form_gone | recorded under an earlier, looser rule; replaying its recorded calls with today's rules gives http_post_ok + thanks_text + form_gone | DealerOn + Dealer Inspire + Dealer.com |
 | dev set | courtesychev.com | CONFIRMED | http_post_ok, thanks_text, thanks_url, form_gone | recorded under an earlier rule (a Tealium GIF counted as the POST); replay with today's rules: thanks_text, thanks_url, form_gone, the form POST returned 404 | Dealer Inspire |
 | dev set | edenprairienissan.com | no verdict | - | **hung during the first live attempt, after the click; a lead may exist; never re-run** | Team Velocity + Dealer.com |
-| held-out, first untuned pass | shakopeechevrolet.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable (page navigated away) | Dealer Inspire |
-| held-out, first untuned pass | sportcitytoyota.com | CONFIRMED | http_post_ok, thanks_text, form_gone | lead data also seen in tracker beacons (c1.orb.ee, c3.orb.ee), not counted | Dealer Inspire + Dealer.com |
-| held-out, first untuned pass | sandsglendale.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | DealerOn + DealerSocket/Sincro |
-| held-out, first untuned pass | almcars.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | Dealer.com |
-| fresh (never tuned on) | gybuickgmc.com | CONFIRMED | http_post_ok, thanks_text, form_gone | tracker beacon (analytics.onevision.ai) not counted | none detected |
-| fresh | gustmanofkaukauna.com | CONFIRMED | http_post_ok, thanks_text, form_gone | **ticked an optional telemarketing consent box by mistake** (label: "I agree to receive in-person or automated telemarketing calls and texts ... my consent is not required for purchase"); the text rule matched the word "required" inside "not required" | DealerOn + DealerSocket/Sincro |
-| second pass, after generic fixes | fairoaksford.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable; ticked "I understand" | DealerOn + Dealer Inspire + Team Velocity + Dealer.com + Jazel |
-| second pass | richfieldbloomingtonhonda.com | CONFIRMED | http_post_ok, thanks_text, form_gone | vehicle reached through the new model-group descent; lead POSTs seen: first-party `/api/loglead/save` (200), third-party `p.api.orb.ee/leads/submit` (500, then 202). Offline replay after the lead-POST rule fix: unchanged | Team Velocity + Dealer.com |
-| second pass | hennessyauto.com | SUBMITTED_UNCONFIRMED | http_post_ok, thanks_url, form_gone | **the page said "unable to process your request"**; ticked a required box that also covers SMS | Dealer.com |
-| second pass | rudyluthertoyota.com | BLOCKED: CAPTCHA_REQUIRED (headless), then BLOCKED: HTTP_403 (headed) | form_gone / none | form POST 404 then 403; never solved | Dealer Inspire |
+| held-out, first pass (code frozen) | shakopeechevrolet.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable (page navigated away) | Dealer Inspire |
+| held-out, first pass (code frozen) | sportcitytoyota.com | CONFIRMED | http_post_ok, thanks_text, form_gone | lead data also seen in tracker beacons (c1.orb.ee, c3.orb.ee), not counted | Dealer Inspire + Dealer.com |
+| held-out, first pass (code frozen) | sandsglendale.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | DealerOn + DealerSocket/Sincro |
+| held-out, first pass (code frozen) | almcars.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | Dealer.com |
+| fresh, run after the fixes | gybuickgmc.com | CONFIRMED | http_post_ok, thanks_text, form_gone | tracker beacon (analytics.onevision.ai) not counted | none detected |
+| fresh, run after the fixes | gustmanofkaukauna.com | CONFIRMED | http_post_ok, thanks_text, form_gone | **the live submission ticked an optional TCPA / in-person-contact box because of a bug (now fixed)**: its label says "my consent is not required for purchase" and the text marker matched "required" inside "not required" | DealerOn + DealerSocket/Sincro |
+| held-out, after generic fixes | fairoaksford.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable; ticked "I understand" | DealerOn + Dealer Inspire + Team Velocity + Dealer.com + Jazel |
+| held-out, after generic fixes | richfieldbloomingtonhonda.com | CONFIRMED | http_post_ok, thanks_text, form_gone | vehicle reached through the new model-group descent; lead POSTs seen: first-party `/api/loglead/save` (200), third-party `p.api.orb.ee/leads/submit` (500, then 202). Offline replay after the lead-POST rule fix: unchanged | Team Velocity + Dealer.com |
+| held-out, after generic fixes | hennessyauto.com | SUBMITTED_UNCONFIRMED | http_post_ok, thanks_url, form_gone | **the page said "unable to process your request"**; ticked a required box that also covers SMS | Dealer.com |
+| held-out, after generic fixes | rudyluthertoyota.com | BLOCKED: CAPTCHA_REQUIRED (headless), then BLOCKED: HTTP_403 (headed) | form_gone / none | form POST 404 then 403; never solved | Dealer Inspire |
 
-Counts: dev set **5 confirmed live** (plus Eden Prairie, no verdict). The 10 sites that were not tuned on (4 held-out first pass,
-2 fresh, 4 second pass): **8 of 10 confirmed after the generic fixes**; Hennessy unconfirmed, Rudy Luther blocked. The first untuned
-pass was 4 of 4 confirmed live. Before the fixes, an untuned dry run of the 8 held-out sites filled the form on 4 and failed on 4
-(Richfield at VDP; Rudy Luther, Hennessy, Fair Oaks at FORM); details in `results/`.
+Counts (my tested sites only):
+
+| Set | Result |
+|---|---|
+| Dev set, live | **5 confirmed** (Eden Prairie hung, no verdict) |
+| First pass, code frozen, the 8 held-out sites | **4 of 8 confirmed** (the other 4 stopped before submitting: Richfield at VDP; Rudy Luther, Hennessy, Fair Oaks at FORM) |
+| After the generic fixes, the same 8 | **6 of 8 confirmed** (Hennessy `SUBMITTED_UNCONFIRMED`, Rudy Luther `BLOCKED`) |
+| Two fresh sites (gybuickgmc.com, gustmanofkaukauna.com), run only after the generic fixes | **2 of 2 confirmed** |
+| All 10 held-out and fresh sites, after the fixes | **8 of 10 confirmed** |
+
+The fresh sites were unseen, but the code was not frozen when they ran. Detail: `results/summary_counts.md`.
 
 ## Blockers
 
@@ -155,11 +162,15 @@ required box with other wording stops the run before the click. Every ticked box
 label, how it was judged required (`required_by`), the matching word, other communication words in the same label, and the stage
 (`fill` or `pre-submit`).
 
-**Known defect (found in the delivery check, not yet fixed):** the "required text" marker is a plain word match, so a label that says
-consent is *not required* counts as required. On the live Gustman run this ticked an optional TCPA box ("I agree to receive in-person
-or automated telemarketing calls and texts ... my consent is not required for purchase"); the same box would be ticked on
-Naperville Chevrolet today. This breaks the "never tick optional marketing boxes" rule for that wording. The other ticked boxes
-(Hennessy, Fair Oaks, Rudy Luther) were required by the `required` / `aria-required` attributes.
+**Fixed bug, disclosed:** the live Gustman submission ticked an optional TCPA / in-person-contact box ("I agree to receive in-person or
+automated telemarketing calls and texts ... my consent is not required for purchase"). The "required text" marker was a plain word
+match and matched "required" inside "not required". Gustman's ledger status stays `CONFIRMED`; the lead went out with that box ticked.
+The rule is now: a text marker (an asterisk, "(required)", "required") counts only if the box's label, legend or its own field wrapper
+says nothing like "not required", "no consent is required", "optional", "not mandatory" (then a trailing `*` is a footnote). The
+`required` / `aria-required` attributes and the browser's invalid state are unchanged. An audit of every recorded `consent_ticked` entry
+found two boxes ticked only on a text marker the new rule rejects: Gustman's (live) and one Rudy Luther dry run (`aria-required` was not
+yet on the page; the later live runs ticked it on `aria-required`). The other ticked boxes (Hennessy, Fair Oaks, Rudy Luther) were
+required by the attributes.
 
 **Disclosure:** this includes boxes that also cover SMS. Hennessy's required box reads "I agree to the terms and conditions, and
 will be contacted by Group 1 Auto via SMS communications", and it was ticked on the live run. Rudy Luther's required box also
