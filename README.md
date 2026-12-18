@@ -1,5 +1,12 @@
 # leadbot
 
+## TL;DR
+
+- Takes a dealership homepage URL, finds a new vehicle, fills its lead form with a test lead and clicks submit once. No LLM at runtime.
+- One command: `python -m leadbot <dealership homepage URL>` (live by default; `--dry-run` stops before the click).
+- On my tested sites: 8 of 10 held-out/fresh sites confirmed after the fixes, 4 of 8 on the first pass with the code frozen, 5 confirmed on the dev set.
+- Where it stops and why: [Blockers](#blockers). Run evidence per live site: [evidence/](evidence/README.md).
+
 Takes a dealership homepage URL, finds the new-inventory page, opens one vehicle page and fills its lead form with a test lead.
 Unless you pass `--dry-run` it then clicks submit exactly once and reports whether the site confirmed receipt.
 It is deterministic: no LLM is called at runtime.
@@ -28,7 +35,9 @@ The browser is chosen in this order: **installed Google Chrome, then Microsoft E
 every `result.json` under `browser`. The bundled Chromium is the last resort (and what the test suite uses), so the
 `playwright install chromium` step is needed for it. Some sites block it while installed Chrome passes (see Blockers).
 
-First command:
+Installed Google Chrome gives the best results (see Blockers). A run takes roughly 30-60 seconds.
+
+First command (`example-dealer.com` is a placeholder: replace it with a real dealership homepage):
 
     python -m leadbot https://example-dealer.com/
 
@@ -49,6 +58,18 @@ A live batch refuses to start without `--max-live N`. `--live` is still accepted
 - The test lead is First `Test`, Last `Lead`, phone `847-654-3210`, email `test@gmail.com`. ZIP (the dealer's) and the message
   `Test inquiry - please disregard.` are used only when a form requires them.
 
+### Sample output
+
+The final lines of the live Lenzen Chevrolet run (`CONFIRMED`), from its `run.log`:
+
+    16:25:21 form: clicked trigger 'CHECK AVAILABILITY'
+    16:25:21 form: first_name -> 'Test' readback='Test' ok=True
+    16:25:21 form: last_name -> 'Lead' readback='Lead' ok=True
+    16:25:21 form: email -> 'test@gmail.com' readback='test@gmail.com' ok=True
+    16:25:21 form: phone -> '847-654-3210' readback='847-654-3210' ok=True
+    16:25:23 LIVE: clicking 'Get Quote' once
+    16:25:25 FINAL CONFIRMED - 3 signals: http_post_ok, thanks_text, form_gone
+
 Tests: `python -m pytest tests -q` (475 tests, about 14 minutes; they run against local mock pages, never a real site).
 
 ## How a run works
@@ -64,7 +85,7 @@ Stages: **HOMEPAGE → INVENTORY → VDP → FORM → SUBMIT → VERIFY.**
   at most. Wording lists (button text, thank-you phrases, consent-button text, class-name fragments for the last-resort card click)
   are vocabulary and will need extending; they are labelled as such in the code.
 - **Cookie banners:** the most privacy-preserving control is clicked (deny / necessary-only, then close). "Accept" never is.
-- **One click, no retries.** The submit button is clicked once per run; if the click or the site fails, the run reports it.
+- **One click, no retries.** The submit click is never retried: it happens once per run, and if the click or the site fails, the run reports it. (Separately, a field covered by a late cookie banner is re-filled once after the banner is dismissed; that is a fill retry, not a submit retry.)
 - **Time limits:** 120 s per site (`--budget`), then a hard 20 s limit on the post-click phase (`--verify-budget`) enforced by a
   watchdog thread.
 
@@ -100,7 +121,7 @@ These are **my tested sites; the evaluators' sites may differ.**
 | dev set (tuned on) | lenzenchevrolet.com | CONFIRMED | http_post_ok, thanks_text, form_gone | | DealerOn + DealerSocket/Sincro |
 | dev set | chevroletofnaperville.com | CONFIRMED | http_post_ok, thanks_text, form_gone | | DealerOn + DealerSocket/Sincro |
 | dev set | legacytoyotadallas.com | CONFIRMED | http_post_ok, thanks_url, form_gone | | Dealer Inspire |
-| dev set | autonationhondaohare.com | CONFIRMED | thanks_text, form_gone | recorded under an earlier, looser rule; replaying its recorded calls with today's rules gives http_post_ok + thanks_text + form_gone | DealerOn + Dealer Inspire + Dealer.com |
+| dev set | autonationhondaohare.com | CONFIRMED | thanks_text, form_gone | recorded under an earlier, looser rule; replaying its recorded calls with today's rules gives http_post_ok + thanks_text + form_gone | unknown (multiple fingerprints) |
 | dev set | courtesychev.com | CONFIRMED | http_post_ok, thanks_text, thanks_url, form_gone | recorded under an earlier rule (a Tealium GIF counted as the POST); replay with today's rules: thanks_text, thanks_url, form_gone, the form POST returned 404 | Dealer Inspire |
 | dev set | edenprairienissan.com | no verdict | - | **hung during the first live attempt, after the click; a lead may exist; never re-run** | Team Velocity + Dealer.com |
 | held-out, first pass (code frozen) | shakopeechevrolet.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable (page navigated away) | Dealer Inspire |
@@ -109,7 +130,7 @@ These are **my tested sites; the evaluators' sites may differ.**
 | held-out, first pass (code frozen) | almcars.com | CONFIRMED | http_post_ok, thanks_text, form_gone | none | Dealer.com |
 | fresh, run after the fixes | gybuickgmc.com | CONFIRMED | http_post_ok, thanks_text, form_gone | tracker beacon (analytics.onevision.ai) not counted | none detected |
 | fresh, run after the fixes | gustmanofkaukauna.com | CONFIRMED | http_post_ok, thanks_text, form_gone | **the live submission ticked an optional TCPA / in-person-contact box because of a bug (now fixed)**: its label says "my consent is not required for purchase" and the text marker matched "required" inside "not required" | DealerOn + DealerSocket/Sincro |
-| held-out, after generic fixes | fairoaksford.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable; ticked "I understand" | DealerOn + Dealer Inspire + Team Velocity + Dealer.com + Jazel |
+| held-out, after generic fixes | fairoaksford.com | CONFIRMED | thanks_text, thanks_url, form_gone | form POST returned 404; response body unavailable; ticked "I understand" | unknown (multiple fingerprints) |
 | held-out, after generic fixes | richfieldbloomingtonhonda.com | CONFIRMED | http_post_ok, thanks_text, form_gone | vehicle reached through the new model-group descent; lead POSTs seen: first-party `/api/loglead/save` (200), third-party `p.api.orb.ee/leads/submit` (500, then 202). Offline replay after the lead-POST rule fix: unchanged | Team Velocity + Dealer.com |
 | held-out, after generic fixes | hennessyauto.com | SUBMITTED_UNCONFIRMED | http_post_ok, thanks_url, form_gone | **the page said "unable to process your request"**; ticked a required box that also covers SMS | Dealer.com |
 | held-out, after generic fixes | rudyluthertoyota.com | BLOCKED: CAPTCHA_REQUIRED (headless), then BLOCKED: HTTP_403 (headed) | form_gone / none | form POST 404 then 403; never solved | Dealer Inspire |
