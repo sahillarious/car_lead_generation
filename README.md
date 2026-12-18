@@ -49,7 +49,7 @@ A live batch refuses to start without `--max-live N`. `--live` is still accepted
 - The test lead is First `Test`, Last `Lead`, phone `847-654-3210`, email `test@gmail.com`. ZIP (the dealer's) and the message
   `Test inquiry - please disregard.` are used only when a form requires them.
 
-Tests: `python -m pytest tests -q` (445 tests, about 13 minutes; they run against local mock pages, never a real site).
+Tests: `python -m pytest tests -q` (475 tests, about 14 minutes; they run against local mock pages, never a real site).
 
 ## How a run works
 
