@@ -88,12 +88,16 @@ _UNCOVER_JS = "(el) => { const CLOSE = " + _CLOSE_FN + """;
   }
   const top = document.elementFromPoint(centre[0], centre[1]);  // null when off-screen: not covered
   if (!foreign(top)) return {covered: false, widgets: dismissed};
-  const by = (top.tagName + '.' + (top.className || '')).toString().slice(0, 60);
+  const by = (top.tagName + (top.id ? '#' + top.id : '') + '.' + (top.className || '')).toString().slice(0, 60);
   const roots = []; for (let n = top; n && n !== document.body; n = n.parentElement) roots.push(n);
   const closed = CLOSE({roots, keep: el});
-  return {covered: true, by, closed: closed.length ? closed : dismissed, widgets: dismissed};
+  let txt = ''; for (let n = top; n && n !== document.body && !txt; n = n.parentElement) txt = (n.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 100);
+  return {covered: true, by, text: txt, closed: closed.length ? closed : dismissed, widgets: dismissed};
 }"""
 
+
+# What last covered a target that ensure_clickable gave up on: {"by": selector hint, "text": covering text}.
+LAST_COVER: dict = {}
 
 # Every floating widget closed or hidden during a run (pipeline copies this into result.json).
 WIDGET_ACTIONS: list[dict] = []
@@ -141,6 +145,7 @@ def ensure_clickable(page: Page, target: Locator, log: Any) -> bool:
         return False
     if h is None:
         return False
+    LAST_COVER.clear()
     anchor = _anchor(page, h)
     clear_overlays(page, log, keep=anchor)
     # Check the target in its own document, and (for iframes) the iframe element in the main one.
@@ -160,6 +165,7 @@ def ensure_clickable(page: Page, target: Locator, log: Any) -> bool:
             if not res["covered"]:
                 break
             log.info("overlay: target covered by %s (attempt %d) closed=%s", res["by"], attempt + 1, res["closed"])
+            LAST_COVER.clear(); LAST_COVER.update(by=res["by"], text=res.get("text", ""))
             if not res["closed"]:
                 return False
             page.wait_for_timeout(300)

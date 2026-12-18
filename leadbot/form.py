@@ -13,6 +13,7 @@ from playwright.sync_api import Frame, Page
 from . import budget, consent
 from .dealer import extract_zip
 from .models import StageResult
+from . import overlays
 from .overlays import ensure_clickable
 from .timing import timed, timed_fn  # noqa: F401
 
@@ -614,8 +615,19 @@ def fill_form(page: Page, form: dict, dealer_zip: str | None, log: Any) -> dict:
             continue
         loc = fr.locator(f'[data-leadbot-idx="{f["idx"]}"]')
         if not ensure_clickable(page, loc, log):
-            skip("not-clickable-covered")
-            continue
+            # A consent banner can appear (or finish fading in) after the form opened. Run the banner step once more,
+            # then retry THIS fill once. A fill retry only: the submit click is untouched.
+            covered_by = dict(overlays.LAST_COVER)
+            ban = consent.dismiss_banner(page, loc, log, "fill-retry", "covering")
+            if ban.get("dismissed"):
+                page.wait_for_timeout(300)
+            if not (ban.get("dismissed") and ensure_clickable(page, loc, log)):
+                log.info("fill: %s still covered by %s text=%r after banner retry (banner found=%s dismissed=%s)", role,
+                         covered_by.get("by") or overlays.LAST_COVER.get("by"), covered_by.get("text") or overlays.LAST_COVER.get("text"),
+                         ban.get("found"), ban.get("dismissed"))
+                skip("not-clickable-covered")
+                continue
+            log.info("fill: %s was covered; banner dismissed, retrying the fill", role)
         ok, back = False, ""
         try:
             loc.fill(value, timeout=3000)

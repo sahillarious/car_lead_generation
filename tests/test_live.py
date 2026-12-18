@@ -284,3 +284,50 @@ def test_batch_stops_after_max_live_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.argv", ["run_batch", str(f), "--live", "--max-live", "2", "--out", str(tmp_path / "o"), "--ledger", str(tmp_path / "l.json")])
     run_batch.main()
     assert calls == ["https://a.com", "https://b.com"]  # the third was never run
+
+
+# ---------------- a field covered after the form opened: banner step re-run, that fill retried once ----------------
+_COVER = ('<script>document.addEventListener("input", () => setTimeout(() => {{ const p = document.querySelector("[name=phone]").getBoundingClientRect();'
+          'document.body.insertAdjacentHTML("beforeend", \'{html}\'.replace("TOP", p.top - 10).replace("LEFT", p.left - 10)); }}, 1500), {{once: true}});</script>')
+_BANNER = ('<div id="cmp" class="ca-cookieconsent" style="position:fixed;z-index:9999;top:TOPpx;left:0;width:100%;height:70px;background:#eee">'
+           'We use cookies to improve your experience. <button onclick="document.getElementById(\\\'cmp\\\').remove()">Reject all</button>'
+           '<button onclick="document.getElementById(\\\'cmp\\\').remove()">Accept all cookies</button></div>')
+_PROMO = ('<div id="promo" style="position:fixed;z-index:9999;top:TOPpx;left:LEFTpx;width:420px;height:70px;background:#fc0">'
+          'Spring sale: 0% APR on select models</div>')
+
+
+_REQ_PHONE = '<script>document.querySelector("[name=phone]").required = true</script>'
+
+
+def _wait_for_cover(monkeypatch):
+    """Make the phone fill start only after the 1.5 s cover has appeared (fills are otherwise faster than the page's timer)."""
+    import leadbot.form as F
+    orig, done = F.ensure_clickable, []
+
+    def wrapped(page, loc, log):
+        if not done and loc.get_attribute("name") == "phone":
+            done.append(1)
+            page.wait_for_timeout(1900)
+        return orig(page, loc, log)
+    monkeypatch.setattr(F, "ensure_clickable", wrapped)
+
+
+def test_banner_that_appears_after_the_form_opens_and_covers_phone_is_dismissed_and_the_fill_retried(mock, monkeypatch):
+    mock["form_extra"] = _REQ_PHONE + _COVER.format(html=_BANNER)
+    _wait_for_cover(monkeypatch)
+    res, d = mock["run"]()
+    assert res.status == "CONFIRMED" and mock["posts"] == 1
+    fill = next(st for st in result_json(d)["stages"] if st["stage"] == "FORM")["detail"]
+    assert not fill["required_skipped"] and any(x["role"] == "phone" and x["ok"] for x in fill["filled"])
+    ev = [e for e in result_json(d)["banner_dismissed"] if e["when"] == "fill-retry"]
+    assert ev and ev[0]["dismissed"] and ev[0]["control"].lower().startswith("reject")
+
+
+def test_non_banner_overlay_over_a_field_fails_cleanly_and_names_the_cover(mock, monkeypatch):
+    mock["form_extra"] = _REQ_PHONE + _COVER.format(html=_PROMO)
+    _wait_for_cover(monkeypatch)
+    res, d = mock["run"]()
+    assert res.status == "FAILED_FORM" and res.reason.startswith("UNFILLED_REQUIRED")
+    assert mock["posts"] == 0 and not mock["ledger"].exists()
+    log = (d / "run.log").read_text(encoding="utf-8") if (d / "run.log").exists() else ""
+    assert "still covered by" in log and "DIV#promo" in log and "Spring sale" in log
